@@ -85,7 +85,7 @@
       position: fixed;
       bottom: 14px;
       right: 14px;
-      width: 248px;
+      width: 268px;
       background: rgba(255, 255, 255, 0.96);
       backdrop-filter: blur(6px);
       border: 1px solid #d0d7de;
@@ -111,6 +111,43 @@
       user-select: none;
     }
     .collab-body { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .collab-tabs {
+      display: flex;
+      background: #eef1f4;
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+    }
+    #desmos-collab-panel .collab-tab-btn {
+      flex: 1;
+      appearance: none;
+      -webkit-appearance: none;
+      border: none;
+      background: transparent;
+      color: #57606a !important;
+      -webkit-text-fill-color: #57606a;
+      font-size: 11px;
+      font-weight: bold;
+      padding: 5px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    #desmos-collab-panel .collab-tab-btn.active {
+      background: #ffffff;
+      color: #24292f !important;
+      -webkit-text-fill-color: #24292f;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+    }
+    .collab-tab-pane {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .collab-tab-pane.hidden { display: none; }
+    .collab-members-section {
+      border-top: 1px solid #d0d7de;
+      padding-top: 8px;
+    }
     .collab-row { display: flex; gap: 4px; }
     .collab-input {
       flex: 1; min-width: 0; padding: 5px 7px;
@@ -133,13 +170,98 @@
     #desmos-collab-panel .collab-btn:hover { background: #235ab3; }
     #desmos-collab-panel .collab-btn.secondary { background: #57606a; }
     #desmos-collab-panel .collab-btn.secondary:hover { background: #424a53; }
+    #desmos-collab-panel .collab-btn.subtle {
+      background: #ffffff;
+      border: 1px solid #d0d7de;
+      color: #57606a !important;
+      -webkit-text-fill-color: #57606a;
+      font-weight: normal;
+    }
+    #desmos-collab-panel .collab-btn.subtle:hover {
+      background: #eef1f4;
+      color: #24292f !important;
+      -webkit-text-fill-color: #24292f;
+    }
     .collab-label { font-size: 11px; color: #57606a; margin-bottom: 2px; display: block; }
     .collab-members {
       list-style: none; margin: 0; padding: 0; max-height: 120px; overflow-y: auto;
       display: flex; flex-direction: column; gap: 4px;
     }
     .collab-member-item { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+    .collab-member-name {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
     .collab-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+    #desmos-collab-panel .collab-btn.mini {
+      padding: 2px 6px;
+      font-size: 10px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    #desmos-collab-panel .collab-btn.danger { background: #cf222e; }
+    #desmos-collab-panel .collab-btn.danger:hover { background: #a40e26; }
+    .collab-status {
+      font-size: 11px;
+      color: #9a6700;
+      background: #fff8c5;
+      border: 1px solid #eed888;
+      border-radius: 6px;
+      padding: 4px 7px;
+      display: none;
+    }
+    .collab-status.visible { display: block; }
+    .collab-status.error {
+      color: #cf222e;
+      background: #ffebe9;
+      border-color: #ffcecb;
+    }
+    .collab-host-section {
+      border-top: 1px solid #d0d7de;
+      padding-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .collab-host-section.hidden { display: none; }
+    .collab-host-title {
+      font-size: 11px;
+      font-weight: bold;
+      color: #24292f;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .collab-checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .collab-checkbox-row input { margin: 0; cursor: pointer; }
+    .collab-history-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      max-height: 110px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .collab-history-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      padding: 3px 6px;
+      background: #f6f8fa;
+      border: 1px solid #e1e4e8;
+      border-radius: 5px;
+    }
+    .collab-history-empty { font-size: 11px; color: #57606a; }
   `;
     document.head.appendChild(style);
 
@@ -151,21 +273,46 @@
       <span id="collab-toggle-icon">−</span>
     </div>
     <div class="collab-body">
-      <div>
-        <span class="collab-label">あなたの接続ID</span>
-        <div class="collab-row">
-          <input type="text" id="collab-my-id" class="collab-input" value="発行中..." readonly />
-          <button id="collab-copy-btn" class="collab-btn secondary">コピー</button>
+      <div class="collab-tabs" role="tablist">
+        <button id="collab-tab-join" class="collab-tab-btn active" role="tab" aria-selected="true">参加する</button>
+        <button id="collab-tab-invite" class="collab-tab-btn" role="tab" aria-selected="false">招待する</button>
+      </div>
+      <div id="collab-pane-invite" class="collab-tab-pane hidden">
+        <div>
+          <span class="collab-label">あなたの接続ID</span>
+          <div class="collab-row">
+            <input type="text" id="collab-my-id" class="collab-input" value="発行中..." readonly />
+            <button id="collab-copy-btn" class="collab-btn">コピー</button>
+          </div>
+        </div>
+        <div class="collab-host-section" id="collab-host-section">
+          <div class="collab-host-title">
+            <span>ホスト管理</span>
+          </div>
+          <label class="collab-checkbox-row">
+            <input type="checkbox" id="collab-approval-toggle" />
+            <span>入室を許可制にする</span>
+          </label>
+          <div>
+            <div class="collab-host-title" style="margin-bottom: 4px; font-weight: normal;">
+              <span class="collab-label" style="margin: 0;"><strong style="color: #24292f;">履歴</strong> (2分ごと自動保存)</span>
+              <button id="collab-save-history-btn" class="collab-btn subtle mini">今すぐ保存</button>
+            </div>
+            <ul class="collab-history-list" id="collab-history-list"></ul>
+          </div>
         </div>
       </div>
-      <div>
-        <span class="collab-label">相手のIDを入力して接続</span>
-        <div class="collab-row">
-          <input type="text" id="collab-target-id" class="collab-input" placeholder="相手のIDを貼り付け" />
-          <button id="collab-connect-btn" class="collab-btn">接続</button>
+      <div id="collab-pane-join" class="collab-tab-pane">
+        <div>
+          <span class="collab-label">相手のIDを入力して接続</span>
+          <div class="collab-row">
+            <input type="text" id="collab-target-id" class="collab-input" placeholder="相手のIDを貼り付け" />
+            <button id="collab-connect-btn" class="collab-btn">接続</button>
+          </div>
         </div>
+        <div id="collab-status" class="collab-status"></div>
       </div>
-      <div>
+      <div class="collab-members-section">
         <span class="collab-label" id="collab-member-count">参加メンバー (1人)</span>
         <ul class="collab-members" id="collab-member-list"></ul>
       </div>
@@ -178,6 +325,27 @@
         document.getElementById("collab-toggle-icon").textContent =
             panel.classList.contains("minimized") ? "+" : "−";
     });
+
+    const setActiveTab = (mode) => {
+        const isInvite = mode === "invite";
+        const inviteBtn = document.getElementById("collab-tab-invite");
+        const joinBtn = document.getElementById("collab-tab-join");
+        const invitePane = document.getElementById("collab-pane-invite");
+        const joinPane = document.getElementById("collab-pane-join");
+        if (!inviteBtn || !joinBtn || !invitePane || !joinPane) return;
+        inviteBtn.classList.toggle("active", isInvite);
+        joinBtn.classList.toggle("active", !isInvite);
+        inviteBtn.setAttribute("aria-selected", String(isInvite));
+        joinBtn.setAttribute("aria-selected", String(!isInvite));
+        invitePane.classList.toggle("hidden", !isInvite);
+        joinPane.classList.toggle("hidden", isInvite);
+    };
+    document
+        .getElementById("collab-tab-invite")
+        .addEventListener("click", () => setActiveTab("invite"));
+    document
+        .getElementById("collab-tab-join")
+        .addEventListener("click", () => setActiveTab("join"));
 
     document
         .getElementById("collab-copy-btn")
@@ -199,9 +367,125 @@
 
     const peer = new Peer();
     const connections = new Map();
+    const pendingPeers = new Map();
     const remoteCursors = new Map();
+    let isHost = true;
+    let requireApproval = false;
+    let isPendingApproval = false;
+    let hostPeerId = null;
     let isApplyingRemote = false;
     let remoteReleaseTimer = null;
+
+    const HISTORY_INTERVAL_MS = 2 * 60 * 1000;
+    const MAX_HISTORY = 30;
+    const historyEntries = [];
+    let historySeq = 0;
+    let historyTimer = null;
+
+    const setStatus = (text, isError = false) => {
+        const el = document.getElementById("collab-status");
+        if (!el) return;
+        if (!text) {
+            el.textContent = "";
+            el.className = "collab-status";
+            return;
+        }
+        el.textContent = text;
+        el.className = isError
+            ? "collab-status visible error"
+            : "collab-status visible";
+    };
+
+    const becomeGuest = () => {
+        if (!isHost) return;
+        isHost = false;
+        clearInterval(historyTimer);
+        historyTimer = null;
+        const hostSection = document.getElementById("collab-host-section");
+        if (hostSection) hostSection.classList.add("hidden");
+        setActiveTab("join");
+    };
+
+    document
+        .getElementById("collab-approval-toggle")
+        .addEventListener("change", (e) => {
+            requireApproval = Boolean(e.target.checked);
+        });
+
+    const formatTime = (date) =>
+        [date.getHours(), date.getMinutes(), date.getSeconds()]
+            .map((n) => String(n).padStart(2, "0"))
+            .join(":");
+
+    const renderHistoryList = () => {
+        const listEl = document.getElementById("collab-history-list");
+        if (!listEl) return;
+        listEl.innerHTML = "";
+        if (historyEntries.length === 0) {
+            const li = document.createElement("li");
+            li.className = "collab-history-empty";
+            li.textContent = "まだ履歴がありません";
+            listEl.appendChild(li);
+            return;
+        }
+        for (const entry of historyEntries) {
+            const li = document.createElement("li");
+            li.className = "collab-history-item";
+            const info = document.createElement("span");
+            info.textContent = `${entry.timeLabel} (${entry.exprCount}件)`;
+            const btn = document.createElement("button");
+            btn.className = "collab-btn subtle mini";
+            btn.textContent = "復元";
+            btn.addEventListener("click", () => restoreHistory(entry.id));
+            li.append(info, btn);
+            listEl.appendChild(li);
+        }
+    };
+
+    const recordHistory = (force = false) => {
+        if (!isHost) return;
+        const state = calc.getState();
+        const stateJson = JSON.stringify(state);
+        if (
+            !force &&
+            historyEntries.length > 0 &&
+            historyEntries[0].stateJson === stateJson
+        ) {
+            return;
+        }
+        historyEntries.unshift({
+            id: ++historySeq,
+            timeLabel: formatTime(new Date()),
+            stateJson,
+            exprCount: (state.expressions?.list || []).length,
+        });
+        if (historyEntries.length > MAX_HISTORY) {
+            historyEntries.length = MAX_HISTORY;
+        }
+        renderHistoryList();
+    };
+
+    const restoreHistory = (entryId) => {
+        if (!isHost) return;
+        const entry = historyEntries.find((item) => item.id === entryId);
+        if (!entry) return;
+        const ok = confirm(
+            `${entry.timeLabel} (${entry.exprCount}件) の状態に巻き戻しますか？\n参加メンバー全員に反映されます。`,
+        );
+        if (!ok) return;
+        const restoredState = JSON.parse(entry.stateJson);
+        markRemoteApply();
+        calc.setState(restoredState, { allowUndo: false });
+        broadcast({ type: "restore", state: restoredState });
+        setTimeout(renderCursors, 50);
+    };
+
+    document
+        .getElementById("collab-save-history-btn")
+        .addEventListener("click", () => recordHistory(true));
+
+    recordHistory(true);
+    historyTimer = setInterval(() => recordHistory(false), HISTORY_INTERVAL_MS);
 
     const triggerConnect = () => {
         const input = document.getElementById("collab-target-id");
@@ -220,15 +504,17 @@
             if (e.key === "Enter") triggerConnect();
         });
 
-    const appendMemberRow = (listEl, color, text) => {
+    const appendMemberRow = (listEl, color, text, actions = []) => {
         const li = document.createElement("li");
         li.className = "collab-member-item";
         const dot = document.createElement("span");
         dot.className = "collab-dot";
-        dot.style.background = color;
+        dot.style.backgroundColor = color;
         const label = document.createElement("span");
+        label.className = "collab-member-name";
         label.textContent = text;
-        li.append(dot, label);
+        label.title = text;
+        li.append(dot, label, ...actions);
         listEl.appendChild(li);
     };
 
@@ -237,9 +523,17 @@
         const countEl = document.getElementById("collab-member-count");
         if (!listEl || !countEl) return;
 
-        countEl.textContent = `参加メンバー (${1 + connections.size}人)`;
+        const pendingSuffix =
+            isHost && pendingPeers.size > 0
+                ? ` / 承認待ち ${pendingPeers.size}人`
+                : "";
+        countEl.textContent = `参加メンバー (${1 + connections.size}人${pendingSuffix})`;
         listEl.innerHTML = "";
-        appendMemberRow(listEl, myColor, `${myName} (自分)`);
+        appendMemberRow(
+            listEl,
+            myColor,
+            isHost ? `${myName} (自分・ホスト)` : `${myName} (自分)`,
+        );
 
         for (const [peerId] of connections.entries()) {
             const info = remoteCursors.get(peerId);
@@ -248,6 +542,32 @@
                 info ? info.color : "#8c959f",
                 info ? info.name : `接続中... (${peerId.slice(0, 5)})`,
             );
+        }
+
+        if (isHost) {
+            for (const [peerId, entry] of pendingPeers.entries()) {
+                const displayName =
+                    entry.name || `接続中... (${peerId.slice(0, 5)})`;
+                const approveBtn = document.createElement("button");
+                approveBtn.className = "collab-btn mini";
+                approveBtn.textContent = "許可する";
+                approveBtn.addEventListener("click", () =>
+                    approvePeer(peerId),
+                );
+
+                const rejectBtn = document.createElement("button");
+                rejectBtn.className = "collab-btn danger mini";
+                rejectBtn.textContent = "×";
+                rejectBtn.title = "拒否";
+                rejectBtn.addEventListener("click", () => rejectPeer(peerId));
+
+                appendMemberRow(
+                    listEl,
+                    entry.color || "#8c959f",
+                    `${displayName} (入室希望)`,
+                    [approveBtn, rejectBtn],
+                );
+            }
         }
     };
     renderMemberList();
@@ -327,6 +647,7 @@
     }
 
     const broadcast = (payload) => {
+        if (isPendingApproval) return;
         for (const conn of connections.values()) {
             if (conn.open) conn.send(payload);
         }
@@ -390,19 +711,94 @@
         calc.setState(state, { allowUndo: false });
     };
 
+    const sendInitToPeer = (conn) => {
+        if (!conn.open) return;
+        conn.send({
+            type: "cursor",
+            name: myName,
+            color: myColor,
+            exprId: calc.selectedExpressionId || null,
+        });
+        conn.send({
+            type: "init",
+            state: calc.getState(),
+            peers: Array.from(connections.keys()).filter(
+                (id) => id !== conn.peer,
+            ),
+        });
+    };
+
+    const approvePeer = (peerId) => {
+        const entry = pendingPeers.get(peerId);
+        if (!entry) return;
+        pendingPeers.delete(peerId);
+        const { conn } = entry;
+        connections.set(peerId, conn);
+        if (entry.name) {
+            remoteCursors.set(peerId, {
+                name: entry.name,
+                color: entry.color || "#57606a",
+                exprId: entry.exprId || null,
+            });
+        }
+        sendInitToPeer(conn);
+        renderCursors();
+        renderMemberList();
+    };
+
+    const rejectPeer = (peerId) => {
+        const entry = pendingPeers.get(peerId);
+        if (!entry) return;
+        pendingPeers.delete(peerId);
+        const { conn } = entry;
+        if (conn.open) {
+            try {
+                conn.send({ type: "rejected" });
+            } catch {}
+        }
+        setTimeout(() => {
+            try {
+                conn.close();
+            } catch {}
+        }, 50);
+        renderMemberList();
+    };
+
     function setupConnection(conn, isInitiator) {
-        if (connections.has(conn.peer) || conn.peer === peer.id) return;
-        connections.set(conn.peer, conn);
+        if (
+            connections.has(conn.peer) ||
+            pendingPeers.has(conn.peer) ||
+            conn.peer === peer.id
+        ) {
+            return;
+        }
+
+        const needsApproval = isHost && !isInitiator && requireApproval;
+        if (needsApproval) {
+            pendingPeers.set(conn.peer, {
+                conn,
+                name: null,
+                color: "#8c959f",
+                exprId: null,
+            });
+        } else {
+            connections.set(conn.peer, conn);
+        }
         renderMemberList();
 
         conn.on("open", () => {
+            if (pendingPeers.has(conn.peer)) {
+                conn.send({ type: "pending" });
+                renderMemberList();
+                return;
+            }
             conn.send({
                 type: "cursor",
                 name: myName,
                 color: myColor,
                 exprId: calc.selectedExpressionId || null,
             });
-            if (!isInitiator) {
+            if (isHost && !isInitiator) {
                 conn.send({
                     type: "init",
                     state: calc.getState(),
@@ -416,6 +812,31 @@
 
         conn.on("data", (msg) => {
             if (!msg || typeof msg !== "object") return;
+
+            if (pendingPeers.has(conn.peer)) {
+                if (msg.type === "cursor") {
+                    const entry = pendingPeers.get(conn.peer);
+                    entry.name = String(msg.name || "匿名");
+                    entry.color = msg.color || "#57606a";
+                    entry.exprId = msg.exprId || null;
+                    renderMemberList();
+                }
+                return;
+            }
+
+            if (msg.type === "pending") {
+                isPendingApproval = true;
+                setStatus("ホストの入室許可を待っています...");
+                return;
+            }
+            if (msg.type === "rejected") {
+                isPendingApproval = false;
+                setStatus("ホストに入室を拒否されました", true);
+                try {
+                    conn.close();
+                } catch {}
+                return;
+            }
             if (msg.type === "cursor") {
                 remoteCursors.set(conn.peer, {
                     name: String(msg.name || "匿名"),
@@ -427,8 +848,12 @@
                 return;
             }
 
-            markRemoteApply();
             if (msg.type === "init" && msg.state) {
+                if (isHost || hostPeerId) return;
+                isPendingApproval = false;
+                hostPeerId = conn.peer;
+                setStatus("");
+                markRemoteApply();
                 calc.setState(msg.state, { allowUndo: false });
                 (msg.peers || []).forEach((otherId) => {
                     if (
@@ -440,18 +865,34 @@
                     }
                 });
                 setTimeout(renderCursors, 50);
+            } else if (msg.type === "restore" && msg.state) {
+                if (isHost || !hostPeerId || conn.peer !== hostPeerId) return;
+                markRemoteApply();
+                calc.setState(msg.state, { allowUndo: false });
+                setTimeout(renderCursors, 50);
             } else if (msg.type === "diff") {
+                if (isPendingApproval) return;
+                markRemoteApply();
                 applyDiff(msg);
                 setTimeout(renderCursors, 50);
             }
         });
 
         const cleanup = () => {
+            let changed = false;
+            if (pendingPeers.delete(conn.peer)) changed = true;
             if (connections.delete(conn.peer)) {
                 remoteCursors.delete(conn.peer);
                 renderCursors();
-                renderMemberList();
+                changed = true;
             }
+            if (conn.peer === hostPeerId) {
+                hostPeerId = null;
+            }
+            if (isPendingApproval && connections.size === 0) {
+                isPendingApproval = false;
+            }
+            if (changed) renderMemberList();
         };
         conn.on("close", cleanup);
         conn.on("error", cleanup);
@@ -464,14 +905,24 @@
     peer.on("connection", (conn) => setupConnection(conn, false));
 
     window.connectToPeer = (targetId) => {
-        if (!targetId || targetId === peer.id || connections.has(targetId))
+        if (
+            !targetId ||
+            targetId === peer.id ||
+            connections.has(targetId) ||
+            pendingPeers.has(targetId)
+        ) {
             return;
+        }
+        if (isHost && connections.size === 0 && pendingPeers.size === 0) {
+            becomeGuest();
+        }
+        setStatus("");
         setupConnection(peer.connect(targetId), true);
     };
 
     let diffTimer = null;
     const scheduleDiff = () => {
-        if (isApplyingRemote) return;
+        if (isApplyingRemote || isPendingApproval) return;
         clearTimeout(diffTimer);
         diffTimer = setTimeout(() => {
             if (isApplyingRemote) return;
