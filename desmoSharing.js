@@ -53,20 +53,31 @@
     const style = document.createElement("style");
     style.id = "desmos-collab-style";
     style.textContent = `
+    .collab-user-frame {
+      position: absolute;
+      top: 1px;
+      right: 0;
+      bottom: 1px;
+      left: 0;
+      border: 2px solid transparent;
+      border-radius: 3px;
+      pointer-events: none;
+      z-index: 3;
+      box-sizing: border-box;
+    }
     .collab-user-badge {
       position: absolute;
-      left: 2px;
-      bottom: 2px;
+      right: 0;
+      bottom: 0;
       font-size: 10px;
+      line-height: 1.4;
       font-weight: bold;
       color: #fff;
-      padding: 1px 5px;
-      border-radius: 4px;
-      z-index: 9999;
+      padding: 1px 6px;
+      border-radius: 4px 0 0 0;
       pointer-events: none;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.3);
       white-space: nowrap;
-      max-width: 120px;
+      max-width: 160px;
       overflow: hidden;
       text-overflow: ellipsis;
     }
@@ -254,14 +265,6 @@
     let { map: lastExpressions, order: lastOrder } = takeSnapshot();
 
     const renderCursors = () => {
-        document
-            .querySelectorAll(".collab-user-badge")
-            .forEach((el) => el.remove());
-        document.querySelectorAll("[data-collab-highlighted]").forEach((el) => {
-            el.style.outline = "";
-            el.removeAttribute("data-collab-highlighted");
-        });
-
         const byExpr = new Map();
         for (const info of remoteCursors.values()) {
             if (!info.exprId) continue;
@@ -269,22 +272,59 @@
             byExpr.get(info.exprId).push(info);
         }
 
+        const activeFrames = new Set();
         for (const [exprId, users] of byExpr.entries()) {
             const domEl = document.querySelector(
-                `[expr-id="${CSS.escape(exprId)}"]`,
+                `.dcg-expressionitem[expr-id="${CSS.escape(exprId)}"]`,
             );
             if (!domEl) continue;
-            const primary = users[0];
-            domEl.style.outline = `2px solid ${primary.color}`;
-            domEl.setAttribute("data-collab-highlighted", "true");
 
-            const badge = document.createElement("div");
-            badge.className = "collab-user-badge";
-            badge.style.backgroundColor = primary.color;
-            badge.textContent = users.map((u) => u.name).join(", ");
-            domEl.appendChild(badge);
+            const primary = users[0];
+            const label = users.map((u) => u.name).join(", ");
+            let frame = domEl.querySelector(":scope > .collab-user-frame");
+            if (!frame) {
+                frame = document.createElement("div");
+                frame.className = "collab-user-frame";
+                const badge = document.createElement("div");
+                badge.className = "collab-user-badge";
+                frame.appendChild(badge);
+                domEl.appendChild(frame);
+            }
+            if (frame.style.borderColor !== primary.color) {
+                frame.style.borderColor = primary.color;
+            }
+            const badge = frame.firstElementChild;
+            if (badge) {
+                if (badge.style.backgroundColor !== primary.color) {
+                    badge.style.backgroundColor = primary.color;
+                }
+                if (badge.textContent !== label) {
+                    badge.textContent = label;
+                }
+            }
+            activeFrames.add(frame);
         }
+
+        document.querySelectorAll(".collab-user-frame").forEach((el) => {
+            if (!activeFrames.has(el)) el.remove();
+        });
     };
+
+    let renderRaf = null;
+    const scheduleRenderCursors = () => {
+        if (renderRaf !== null || remoteCursors.size === 0) return;
+        renderRaf = requestAnimationFrame(() => {
+            renderRaf = null;
+            renderCursors();
+        });
+    };
+
+    const expPanel = document.querySelector(".dcg-exppanel");
+    if (expPanel) {
+        expPanel.addEventListener("scroll", scheduleRenderCursors, {
+            passive: true,
+        });
+    }
 
     const broadcast = (payload) => {
         for (const conn of connections.values()) {
@@ -350,6 +390,7 @@
                         window.connectToPeer(otherId);
                     }
                 });
+                setTimeout(renderCursors, 50);
             } else if (msg.type === "diff") {
                 if (msg.upserts?.length) calc.setExpressions(msg.upserts);
                 if (msg.deletes?.length)
@@ -419,6 +460,7 @@
     let diffTimer = null;
     calc.observeEvent("change", () => {
         checkSelection();
+        scheduleRenderCursors();
         if (isApplyingRemote) return;
         clearTimeout(diffTimer);
         diffTimer = setTimeout(() => {
