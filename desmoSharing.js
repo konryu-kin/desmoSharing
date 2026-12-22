@@ -22,10 +22,21 @@
             : "匿名ユーザー";
 
     const getUserColor = (name) => {
-        let hash = 0;
-        for (let i = 0; i < name.length; i++)
-            hash = name.charCodeAt(i) + ((hash << 5) - hash);
-        return `hsl(${Math.abs(hash) % 360}, 75%, 45%)`;
+        let h = 2166136261;
+        for (let i = 0; i < name.length; i++) {
+            h ^= name.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        h ^= h >>> 16;
+        h = Math.imul(h, 0x85ebca6b);
+        h ^= h >>> 13;
+        h = Math.imul(h, 0xc2b2ae35);
+        h ^= h >>> 16;
+        const u = h >>> 0;
+        const hue = u % 360;
+        const sat = 68 + ((u >>> 9) % 18);
+        const light = hue >= 45 && hue <= 80 ? 38 : 42 + ((u >>> 14) % 8);
+        return `hsl(${hue}, ${sat}%, ${light}%)`;
     };
     const myColor = getUserColor(myName);
 
