@@ -369,6 +369,9 @@
     const connections = new Map();
     const pendingPeers = new Map();
     const remoteCursors = new Map();
+    const lastSeen = new Map();
+    const HEARTBEAT_INTERVAL_MS = 5000;
+    const HEARTBEAT_TIMEOUT_MS = 20000;
     let isHost = true;
     let requireApproval = false;
     let isPendingApproval = false;
@@ -764,6 +767,24 @@
         renderMemberList();
     };
 
+    const cleanupPeer = (peerId) => {
+        let changed = false;
+        lastSeen.delete(peerId);
+        if (pendingPeers.delete(peerId)) changed = true;
+        if (connections.delete(peerId)) {
+            remoteCursors.delete(peerId);
+            renderCursors();
+            changed = true;
+        }
+        if (peerId === hostPeerId) {
+            hostPeerId = null;
+        }
+        if (isPendingApproval && connections.size === 0) {
+            isPendingApproval = false;
+        }
+        if (changed) renderMemberList();
+    };
+
     function setupConnection(conn, isInitiator) {
         if (
             connections.has(conn.peer) ||
@@ -787,6 +808,7 @@
         renderMemberList();
 
         conn.on("open", () => {
+            lastSeen.set(conn.peer, Date.now());
             if (pendingPeers.has(conn.peer)) {
                 conn.send({ type: "pending" });
                 renderMemberList();
@@ -812,6 +834,16 @@
 
         conn.on("data", (msg) => {
             if (!msg || typeof msg !== "object") return;
+            lastSeen.set(conn.peer, Date.now());
+
+            if (msg.type === "ping") return;
+            if (msg.type === "leave") {
+                cleanupPeer(conn.peer);
+                try {
+                    conn.close();
+                } catch {}
+                return;
+            }
 
             if (pendingPeers.has(conn.peer)) {
                 if (msg.type === "cursor") {
@@ -878,25 +910,57 @@
             }
         });
 
-        const cleanup = () => {
-            let changed = false;
-            if (pendingPeers.delete(conn.peer)) changed = true;
-            if (connections.delete(conn.peer)) {
-                remoteCursors.delete(conn.peer);
-                renderCursors();
-                changed = true;
-            }
-            if (conn.peer === hostPeerId) {
-                hostPeerId = null;
-            }
-            if (isPendingApproval && connections.size === 0) {
-                isPendingApproval = false;
-            }
-            if (changed) renderMemberList();
-        };
+        const cleanup = () => cleanupPeer(conn.peer);
         conn.on("close", cleanup);
         conn.on("error", cleanup);
     }
+
+    setInterval(() => {
+        const now = Date.now();
+        const targets = [
+            ...Array.from(connections.entries()),
+            ...Array.from(pendingPeers.entries()).map(([id, entry]) => [
+                id,
+                entry.conn,
+            ]),
+        ];
+        for (const [peerId, conn] of targets) {
+            const seen = lastSeen.get(peerId);
+            if (seen && now - seen > HEARTBEAT_TIMEOUT_MS) {
+                cleanupPeer(peerId);
+                try {
+                    conn.close();
+                } catch {}
+                continue;
+            }
+            if (conn.open) {
+                try {
+                    conn.send({ type: "ping" });
+                } catch {}
+            }
+        }
+    }, HEARTBEAT_INTERVAL_MS);
+
+    let hasSentLeave = false;
+    const sendLeave = () => {
+        if (hasSentLeave) return;
+        hasSentLeave = true;
+        const allConns = [
+            ...connections.values(),
+            ...Array.from(pendingPeers.values()).map((e) => e.conn),
+        ];
+        for (const conn of allConns) {
+            try {
+                if (conn.open) conn.send({ type: "leave" });
+                conn.close();
+            } catch {}
+        }
+        try {
+            peer.destroy();
+        } catch {}
+    };
+    window.addEventListener("pagehide", sendLeave);
+    window.addEventListener("beforeunload", sendLeave);
 
     peer.on("open", (id) => {
         const idInput = document.getElementById("collab-my-id");
