@@ -4,10 +4,27 @@
         return;
     }
 
+    const isDesmosHost = /(^|\.)desmos\.com$/i.test(location.hostname);
+    const is2DPath = /^\/calculator(?:\/|$)/i.test(location.pathname);
     const calc = window.Calc;
-    if (!calc || typeof calc.getState !== "function") {
+    const initialGraph =
+        calc && typeof calc.getState === "function"
+            ? calc.getState()?.graph
+            : null;
+    const isNon2DGraph = Boolean(
+        initialGraph &&
+            (initialGraph.threeDMode ||
+                (initialGraph.product && initialGraph.product !== "graphing")),
+    );
+    if (
+        !isDesmosHost ||
+        !is2DPath ||
+        !calc ||
+        typeof calc.getState !== "function" ||
+        isNon2DGraph
+    ) {
         alert(
-            "DesmosのCalcインスタンスが見つかりません。グラフ画面で実行してください。",
+            "このツールは Desmos の 2D グラフ計算機（desmos.com/calculator）専用です。3D や幾何学ツールでは使用できません。",
         );
         return;
     }
