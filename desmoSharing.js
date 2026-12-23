@@ -111,9 +111,11 @@
     }
     #desmos-collab-panel {
       position: fixed;
-      bottom: 14px;
-      right: 14px;
+      top: 54px;
+      right: 58px;
       width: 268px;
+      max-height: calc(100vh - 68px);
+      overflow-y: auto;
       background: rgba(255, 255, 255, 0.96);
       backdrop-filter: blur(6px);
       border: 1px solid #d0d7de;
@@ -123,7 +125,6 @@
       font-size: 12px;
       color: #24292f;
       z-index: 99999;
-      overflow: hidden;
       touch-action: manipulation;
     }
     @media (max-width: 450px) {
