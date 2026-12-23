@@ -109,13 +109,14 @@
       overflow: hidden;
       touch-action: manipulation;
     }
-    @media (max-width: 600px) {
+    @media (max-width: 450px) {
       #desmos-collab-panel {
-        top: 10px;
-        right: 10px;
+        top: calc(52px + env(safe-area-inset-top, 0px));
+        left: calc(10px + env(safe-area-inset-left, 0px));
+        right: auto;
         bottom: auto;
         width: min(290px, calc(100vw - 20px));
-        max-height: calc(100dvh - 20px);
+        max-height: calc(100dvh - 70px);
         overflow-y: auto;
         -webkit-overflow-scrolling: touch;
       }
@@ -355,6 +356,23 @@
     panel.addEventListener("touchstart", stopPanelEvent, { passive: true });
     panel.addEventListener("touchend", stopPanelEvent, { passive: true });
     panel.addEventListener("mousedown", stopPanelEvent);
+
+    const mobileMq = window.matchMedia("(max-width: 450px)");
+    const syncMobileViewport = () => {
+        if (!mobileMq.matches) {
+            panel.style.maxHeight = "";
+            return;
+        }
+        const vh = window.visualViewport
+            ? window.visualViewport.height
+            : window.innerHeight;
+        panel.style.maxHeight = `${Math.max(160, Math.floor(vh - 64))}px`;
+    };
+    syncMobileViewport();
+    if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", syncMobileViewport);
+    }
+    window.addEventListener("resize", syncMobileViewport);
 
     document.getElementById("collab-toggle").addEventListener("click", () => {
         panel.classList.toggle("minimized");
