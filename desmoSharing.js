@@ -107,6 +107,26 @@
       color: #24292f;
       z-index: 99999;
       overflow: hidden;
+      touch-action: manipulation;
+    }
+    @media (max-width: 600px) {
+      #desmos-collab-panel {
+        top: 10px;
+        right: 10px;
+        bottom: auto;
+        width: min(290px, calc(100vw - 20px));
+        max-height: calc(100dvh - 20px);
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+      #desmos-collab-panel .collab-input {
+        font-size: 16px;
+        padding: 6px 8px;
+      }
+      #desmos-collab-panel .collab-btn,
+      #desmos-collab-panel .collab-tab-btn {
+        min-height: 32px;
+      }
     }
     #desmos-collab-panel.minimized { width: 150px; }
     #desmos-collab-panel.minimized .collab-body { display: none; }
@@ -331,6 +351,11 @@
   `;
     document.body.appendChild(panel);
 
+    const stopPanelEvent = (e) => e.stopPropagation();
+    panel.addEventListener("touchstart", stopPanelEvent, { passive: true });
+    panel.addEventListener("touchend", stopPanelEvent, { passive: true });
+    panel.addEventListener("mousedown", stopPanelEvent);
+
     document.getElementById("collab-toggle").addEventListener("click", () => {
         panel.classList.toggle("minimized");
         document.getElementById("collab-toggle-icon").textContent =
@@ -376,9 +401,17 @@
             }, 1500);
         });
 
-    const peer = new Peer();
+    const peer = new Peer({
+        config: {
+            iceServers: [
+                { urls: "stun:stun.l.google.com:19302" },
+                { urls: "stun:stun1.l.google.com:19302" },
+            ],
+        },
+    });
     const connections = new Map();
     const pendingPeers = new Map();
+    const connectTimers = new Map();
     const remoteCursors = new Map();
     const lastSeen = new Map();
     const HEARTBEAT_INTERVAL_MS = 5000;
@@ -504,10 +537,21 @@
     const triggerConnect = () => {
         const input = document.getElementById("collab-target-id");
         const targetId = input.value.trim();
-        if (targetId) {
-            window.connectToPeer(targetId);
-            input.value = "";
+        if (!targetId) {
+            setStatus("相手のIDを入力してください", true);
+            return;
         }
+        if (!peer.open) {
+            setStatus("接続準備中です。少し待ってからもう一度押してください", true);
+            return;
+        }
+        if (targetId === peer.id) {
+            setStatus("自分のIDには接続できません", true);
+            return;
+        }
+        input.blur();
+        window.connectToPeer(targetId);
+        input.value = "";
     };
     document
         .getElementById("collab-connect-btn")
@@ -781,6 +825,11 @@
     const cleanupPeer = (peerId) => {
         let changed = false;
         lastSeen.delete(peerId);
+        const timer = connectTimers.get(peerId);
+        if (timer) {
+            clearTimeout(timer);
+            connectTimers.delete(peerId);
+        }
         if (pendingPeers.delete(peerId)) changed = true;
         if (connections.delete(peerId)) {
             remoteCursors.delete(peerId);
@@ -818,12 +867,37 @@
         }
         renderMemberList();
 
+        if (isInitiator) {
+            const timeoutId = setTimeout(() => {
+                connectTimers.delete(conn.peer);
+                if (!conn.open) {
+                    cleanupPeer(conn.peer);
+                    try {
+                        conn.close();
+                    } catch {}
+                    setStatus(
+                        "接続がタイムアウトしました（IDや通信環境を確認してください）",
+                        true,
+                    );
+                }
+            }, 15000);
+            connectTimers.set(conn.peer, timeoutId);
+        }
+
         conn.on("open", () => {
+            const timer = connectTimers.get(conn.peer);
+            if (timer) {
+                clearTimeout(timer);
+                connectTimers.delete(conn.peer);
+            }
             lastSeen.set(conn.peer, Date.now());
             if (pendingPeers.has(conn.peer)) {
                 conn.send({ type: "pending" });
                 renderMemberList();
                 return;
+            }
+            if (isInitiator && !hostPeerId) {
+                setStatus("接続完了・同期を待っています...");
             }
             conn.send({
                 type: "cursor",
@@ -977,6 +1051,18 @@
         const idInput = document.getElementById("collab-my-id");
         if (idInput) idInput.value = id;
     });
+    peer.on("error", (err) => {
+        for (const [peerId, conn] of Array.from(connections.entries())) {
+            if (!conn.open) {
+                cleanupPeer(peerId);
+                try {
+                    conn.close();
+                } catch {}
+            }
+        }
+        const reason = err?.type || err?.message || "unknown";
+        setStatus(`通信エラー (${reason})`, true);
+    });
     peer.on("connection", (conn) => setupConnection(conn, false));
 
     window.connectToPeer = (targetId) => {
@@ -991,7 +1077,7 @@
         if (isHost && connections.size === 0 && pendingPeers.size === 0) {
             becomeGuest();
         }
-        setStatus("");
+        setStatus("接続中...");
         setupConnection(peer.connect(targetId), true);
     };
 
