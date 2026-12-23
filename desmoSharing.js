@@ -665,12 +665,38 @@
     };
     renderMemberList();
 
+    const serializeItemForSync = (item) => {
+        if (item && item.type === "folder") {
+            const { collapsed, ...rest } = item;
+            return JSON.stringify(rest);
+        }
+        return JSON.stringify(item);
+    };
+
+    const preserveLocalFolderCollapsed = (incoming, existing) => {
+        if (
+            !incoming ||
+            incoming.type !== "folder" ||
+            !existing ||
+            existing.type !== "folder"
+        ) {
+            return incoming;
+        }
+        const copy = { ...incoming };
+        if (Object.prototype.hasOwnProperty.call(existing, "collapsed")) {
+            copy.collapsed = existing.collapsed;
+        } else {
+            delete copy.collapsed;
+        }
+        return copy;
+    };
+
     const takeSnapshot = () => {
         const map = new Map();
         const order = [];
         const list = calc.getState().expressions?.list || [];
         for (const item of list) {
-            map.set(item.id, JSON.stringify(item));
+            map.set(item.id, serializeItemForSync(item));
             order.push(item.id);
         }
         return { map, order };
@@ -1000,7 +1026,12 @@
 
         const expectedMap = new Map(initialList.map((item) => [item.id, item]));
         for (const id of deletes) expectedMap.delete(id);
-        for (const item of upserts) expectedMap.set(item.id, item);
+        for (const item of upserts) {
+            expectedMap.set(
+                item.id,
+                preserveLocalFolderCollapsed(item, expectedMap.get(item.id)),
+            );
+        }
 
         const baseOrder = hasOrder
             ? msg.order
@@ -1145,7 +1176,12 @@
             const upserts = Array.isArray(msg.upserts) ? msg.upserts : [];
             const deletes = Array.isArray(msg.deletes) ? msg.deletes : [];
             for (const id of deletes) itemMap.delete(id);
-            for (const item of upserts) itemMap.set(item.id, item);
+            for (const item of upserts) {
+                itemMap.set(
+                    item.id,
+                    preserveLocalFolderCollapsed(item, itemMap.get(item.id)),
+                );
+            }
             if (Array.isArray(msg.order)) {
                 baseOrder = msg.order;
             }
@@ -1538,7 +1574,7 @@
             const deletes = [];
 
             for (const item of currentList) {
-                const serialized = JSON.stringify(item);
+                const serialized = serializeItemForSync(item);
                 currentMap.set(item.id, serialized);
                 currentOrder.push(item.id);
                 if (lastExpressions.get(item.id) !== serialized)
