@@ -755,7 +755,179 @@
         }, 350);
     };
 
-    const applyDiff = (msg) => {
+    const TYPING_DEFER_MS = 3000;
+    let lastLocalInputAt = 0;
+    let isComposing = false;
+    const queuedDiffs = [];
+    let flushTimer = null;
+
+    const isInsideExpPanel = (el) =>
+        Boolean(el && typeof el.closest === "function" && el.closest(".dcg-exppanel"));
+
+    const markLocalInput = (e) => {
+        if (isApplyingRemote) return;
+        const target = e?.target;
+        if (target && panel.contains(target)) return;
+        if (isInsideExpPanel(target) || isInsideExpPanel(document.activeElement)) {
+            lastLocalInputAt = Date.now();
+        }
+    };
+    document.addEventListener("keydown", markLocalInput, true);
+    document.addEventListener("input", markLocalInput, true);
+    document.addEventListener(
+        "compositionstart",
+        (e) => {
+            if (!panel.contains(e.target)) {
+                isComposing = true;
+                lastLocalInputAt = Date.now();
+            }
+        },
+        true,
+    );
+    document.addEventListener(
+        "compositionend",
+        () => {
+            isComposing = false;
+            lastLocalInputAt = Date.now();
+            if (queuedDiffs.length > 0) scheduleFlushQueuedDiffs(500);
+        },
+        true,
+    );
+    if (expPanel) {
+        expPanel.addEventListener("focusout", () => {
+            if (queuedDiffs.length > 0) {
+                setTimeout(() => {
+                    if (!isInsideExpPanel(document.activeElement)) {
+                        flushQueuedDiffs();
+                    }
+                }, 80);
+            }
+        });
+    }
+
+    const isUserActivelyTyping = () => {
+        if (isComposing) return true;
+        if (!isInsideExpPanel(document.activeElement)) return false;
+        return Date.now() - lastLocalInputAt < TYPING_DEFER_MS;
+    };
+
+    const captureFocus = () => {
+        const active = document.activeElement;
+        if (active && panel.contains(active)) {
+            return {
+                kind: "panel",
+                el: active,
+                start:
+                    typeof active.selectionStart === "number"
+                        ? active.selectionStart
+                        : null,
+                end:
+                    typeof active.selectionEnd === "number"
+                        ? active.selectionEnd
+                        : null,
+            };
+        }
+        const itemEl =
+            active && typeof active.closest === "function"
+                ? active.closest(".dcg-expressionitem[expr-id]")
+                : null;
+        const exprId =
+            itemEl?.getAttribute("expr-id") || calc.selectedExpressionId || null;
+        if (!exprId) return null;
+        const isMath = Boolean(
+            active &&
+                typeof active.closest === "function" &&
+                active.closest(".dcg-mq-editable-field"),
+        );
+        const isText = Boolean(
+            active &&
+                !isMath &&
+                (active.tagName === "TEXTAREA" || active.tagName === "INPUT"),
+        );
+        return {
+            kind: "expr",
+            exprId,
+            hadFocus: Boolean(itemEl),
+            isMath,
+            isText,
+            start:
+                isText && typeof active.selectionStart === "number"
+                    ? active.selectionStart
+                    : null,
+            end:
+                isText && typeof active.selectionEnd === "number"
+                    ? active.selectionEnd
+                    : null,
+        };
+    };
+
+    const restoreFocus = (saved) => {
+        if (!saved) return;
+        requestAnimationFrame(() => {
+            if (saved.kind === "panel") {
+                if (saved.el && document.contains(saved.el)) {
+                    try {
+                        saved.el.focus({ preventScroll: true });
+                        if (
+                            saved.start !== null &&
+                            saved.end !== null &&
+                            typeof saved.el.setSelectionRange === "function"
+                        ) {
+                            saved.el.setSelectionRange(saved.start, saved.end);
+                        }
+                    } catch {}
+                }
+                return;
+            }
+            if (saved.kind === "expr" && saved.exprId) {
+                const domEl = document.querySelector(
+                    `.dcg-expressionitem[expr-id="${CSS.escape(saved.exprId)}"]`,
+                );
+                if (!domEl) return;
+                try {
+                    calc.controller?.dispatch?.({
+                        type: "set-selected-id",
+                        id: saved.exprId,
+                    });
+                } catch {}
+                if (!saved.hadFocus) return;
+                if (saved.isText) {
+                    const input = Array.from(
+                        domEl.querySelectorAll("textarea, input"),
+                    ).find((el) => !el.closest(".dcg-mq-textarea"));
+                    if (input) {
+                        try {
+                            input.focus({ preventScroll: true });
+                            if (
+                                saved.start !== null &&
+                                saved.end !== null &&
+                                typeof input.setSelectionRange === "function"
+                            ) {
+                                input.setSelectionRange(saved.start, saved.end);
+                            }
+                        } catch {}
+                    }
+                } else if (saved.isMath) {
+                    const mqInput =
+                        domEl.querySelector(".dcg-mq-textarea textarea") ||
+                        domEl.querySelector(".dcg-mq-editable-field");
+                    if (mqInput) {
+                        try {
+                            mqInput.focus({ preventScroll: true });
+                        } catch {}
+                    }
+                }
+            }
+        });
+    };
+
+    const setStatePreservingFocus = (nextState) => {
+        const saved = captureFocus();
+        calc.setState(nextState, { allowUndo: false });
+        restoreFocus(saved);
+    };
+
+    const tryApplyWithoutSetState = (msg) => {
         const upserts = Array.isArray(msg.upserts) ? msg.upserts : [];
         const deletes = Array.isArray(msg.deletes) ? msg.deletes : [];
         const hasOrder = Array.isArray(msg.order);
@@ -764,32 +936,72 @@
         const list = state.expressions?.list || [];
         const existingMap = new Map(list.map((item) => [item.id, item]));
 
-        const canUseSetExpressions =
-            !hasOrder &&
-            deletes.length === 0 &&
-            upserts.length > 0 &&
-            upserts.every((item) => {
-                const prev = existingMap.get(item.id);
+        const allUpsertsSafe = upserts.every((item) => {
+            if (
+                !item ||
+                item.type !== "expression" ||
+                typeof item.latex !== "string" ||
+                item.latex.length === 0
+            ) {
+                return false;
+            }
+            const prev = existingMap.get(item.id);
+            if (prev) {
                 return (
-                    prev &&
                     prev.type === "expression" &&
-                    item.type === "expression" &&
-                    (prev.folderId || null) === (item.folderId || null) &&
-                    typeof item.latex === "string" &&
-                    item.latex.length > 0
+                    (prev.folderId || null) === (item.folderId || null)
                 );
-            });
+            }
+            return !item.folderId;
+        });
+        if (!allUpsertsSafe) return false;
 
-        if (canUseSetExpressions) {
-            calc.setExpressions(upserts);
-            return;
+        if (hasOrder) {
+            const deleteSet = new Set(deletes);
+            const expectedIds = list
+                .map((item) => item.id)
+                .filter((id) => !deleteSet.has(id));
+            const expectedSet = new Set(expectedIds);
+            for (const item of upserts) {
+                if (!expectedSet.has(item.id)) {
+                    expectedIds.push(item.id);
+                    expectedSet.add(item.id);
+                }
+            }
+            if (
+                msg.order.length !== expectedIds.length ||
+                msg.order.some((id, idx) => id !== expectedIds[idx])
+            ) {
+                return false;
+            }
         }
 
-        const itemMap = new Map(list.map((item) => [item.id, item]));
-        for (const id of deletes) itemMap.delete(id);
-        for (const item of upserts) itemMap.set(item.id, item);
+        markRemoteApply();
+        if (deletes.length > 0) {
+            calc.removeExpressions(deletes.map((id) => ({ id })));
+        }
+        if (upserts.length > 0) {
+            calc.setExpressions(upserts);
+        }
+        return true;
+    };
 
-        const baseOrder = hasOrder ? msg.order : list.map((item) => item.id);
+    const applyDiffBatchWithSetState = (batch) => {
+        const state = calc.getState();
+        const list = state.expressions?.list || [];
+        const itemMap = new Map(list.map((item) => [item.id, item]));
+        let baseOrder = list.map((item) => item.id);
+
+        for (const msg of batch) {
+            const upserts = Array.isArray(msg.upserts) ? msg.upserts : [];
+            const deletes = Array.isArray(msg.deletes) ? msg.deletes : [];
+            for (const id of deletes) itemMap.delete(id);
+            for (const item of upserts) itemMap.set(item.id, item);
+            if (Array.isArray(msg.order)) {
+                baseOrder = msg.order;
+            }
+        }
+
         const nextList = [];
         for (const id of baseOrder) {
             if (itemMap.has(id)) {
@@ -801,7 +1013,50 @@
 
         if (!state.expressions) state.expressions = {};
         state.expressions.list = nextList;
-        calc.setState(state, { allowUndo: false });
+        setStatePreservingFocus(state);
+    };
+
+    const scheduleFlushQueuedDiffs = (delayMs = TYPING_DEFER_MS) => {
+        clearTimeout(flushTimer);
+        flushTimer = setTimeout(() => {
+            flushTimer = null;
+            flushQueuedDiffs();
+        }, delayMs);
+    };
+
+    const flushQueuedDiffs = () => {
+        if (queuedDiffs.length === 0) return;
+        if (isUserActivelyTyping()) {
+            const remaining = isComposing
+                ? 500
+                : Math.max(
+                      250,
+                      TYPING_DEFER_MS - (Date.now() - lastLocalInputAt),
+                  );
+            scheduleFlushQueuedDiffs(remaining);
+            return;
+        }
+        const batch = queuedDiffs.splice(0, queuedDiffs.length);
+        markRemoteApply();
+        applyDiffBatchWithSetState(batch);
+        setTimeout(renderCursors, 50);
+    };
+
+    const handleIncomingDiff = (msg) => {
+        if (queuedDiffs.length === 0 && tryApplyWithoutSetState(msg)) {
+            setTimeout(renderCursors, 50);
+            return;
+        }
+        if (isUserActivelyTyping()) {
+            queuedDiffs.push(msg);
+            scheduleFlushQueuedDiffs(TYPING_DEFER_MS);
+            return;
+        }
+        const batch = queuedDiffs.splice(0, queuedDiffs.length);
+        batch.push(msg);
+        markRemoteApply();
+        applyDiffBatchWithSetState(batch);
+        setTimeout(renderCursors, 50);
     };
 
     const sendInitToPeer = (conn) => {
@@ -1002,6 +1257,8 @@
 
             if (msg.type === "init" && msg.state) {
                 if (isHost || hostPeerId) return;
+                queuedDiffs.length = 0;
+                clearTimeout(flushTimer);
                 isPendingApproval = false;
                 hostPeerId = conn.peer;
                 setStatus("");
@@ -1019,14 +1276,14 @@
                 setTimeout(renderCursors, 50);
             } else if (msg.type === "restore" && msg.state) {
                 if (isHost || !hostPeerId || conn.peer !== hostPeerId) return;
+                queuedDiffs.length = 0;
+                clearTimeout(flushTimer);
                 markRemoteApply();
-                calc.setState(msg.state, { allowUndo: false });
+                setStatePreservingFocus(msg.state);
                 setTimeout(renderCursors, 50);
             } else if (msg.type === "diff") {
                 if (isPendingApproval) return;
-                markRemoteApply();
-                applyDiff(msg);
-                setTimeout(renderCursors, 50);
+                handleIncomingDiff(msg);
             }
         });
 
@@ -1173,6 +1430,9 @@
     calc.observe("selectedExpressionId", checkSelection);
 
     calc.observeEvent("change", () => {
+        if (!isApplyingRemote) {
+            lastLocalInputAt = Date.now();
+        }
         checkSelection();
         scheduleRenderCursors();
         scheduleDiff();
