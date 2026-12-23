@@ -986,6 +986,155 @@
         return true;
     };
 
+    const tryApplyWithController = (msg) => {
+        if (typeof calc.controller?.dispatch !== "function") return false;
+
+        const upserts = Array.isArray(msg.upserts) ? msg.upserts : [];
+        const deletes = Array.isArray(msg.deletes) ? msg.deletes : [];
+        const hasOrder = Array.isArray(msg.order);
+
+        const state = calc.getState();
+        const initialList = state.expressions?.list || [];
+        const initialMap = new Map(initialList.map((item) => [item.id, item]));
+        const upsertMap = new Map(upserts.map((item) => [item.id, item]));
+
+        const expectedMap = new Map(initialList.map((item) => [item.id, item]));
+        for (const id of deletes) expectedMap.delete(id);
+        for (const item of upserts) expectedMap.set(item.id, item);
+
+        const baseOrder = hasOrder
+            ? msg.order
+            : initialList.map((item) => item.id);
+        const expectedList = [];
+        for (const id of baseOrder) {
+            if (expectedMap.has(id)) {
+                expectedList.push(expectedMap.get(id));
+                expectedMap.delete(id);
+            }
+        }
+        for (const leftover of expectedMap.values()) expectedList.push(leftover);
+        if (expectedList.length === 0) return false;
+
+        const mySelectedId = calc.selectedExpressionId || null;
+
+        // Avoid touching a moved folder directly (removing a folder also removes its children)
+        for (let i = 0; i < expectedList.length; i++) {
+            const exp = expectedList[i];
+            if (exp.type === "folder" && initialMap.has(exp.id)) {
+                const oldIdx = initialList.findIndex((it) => it.id === exp.id);
+                if (oldIdx !== i && hasOrder) {
+                    return false;
+                }
+            }
+        }
+
+        try {
+            markRemoteApply();
+
+            // 1. Remove deleted items
+            for (const id of deletes) {
+                if (initialMap.has(id)) {
+                    calc.controller.dispatch({
+                        type: "remove-item-by-id",
+                        id,
+                    });
+                }
+            }
+
+            // 2. Insert new items at their target positions, and update existing items in-place
+            for (let targetIdx = 0; targetIdx < expectedList.length; targetIdx++) {
+                const exp = expectedList[targetIdx];
+                const curList = calc.getState().expressions?.list || [];
+                const curIdx = curList.findIndex((it) => it.id === exp.id);
+
+                if (curIdx === -1) {
+                    const cloned = JSON.parse(JSON.stringify(exp));
+                    calc.controller.dispatch({
+                        type: "insert-item-at-index",
+                        state: cloned,
+                        index: Math.min(targetIdx, curList.length),
+                        focus: false,
+                        folderId: cloned.folderId || undefined,
+                    });
+                } else if (upsertMap.has(exp.id)) {
+                    const curItem = curList[curIdx];
+                    const folderChanged =
+                        (curItem.folderId || "") !== (exp.folderId || "");
+                    if (
+                        !folderChanged &&
+                        curItem.type === "expression" &&
+                        exp.type === "expression" &&
+                        typeof exp.latex === "string" &&
+                        exp.latex.length > 0
+                    ) {
+                        calc.setExpressions([exp]);
+                    } else if (!folderChanged && curItem.type === exp.type) {
+                        if (exp.id !== mySelectedId) {
+                            calc.controller.dispatch({
+                                type: "replace-item-at-index",
+                                state: JSON.parse(JSON.stringify(exp)),
+                                index: curIdx,
+                                focus: false,
+                            });
+                        } else if (
+                            exp.type === "expression" &&
+                            typeof exp.latex === "string"
+                        ) {
+                            calc.setExpressions([exp]);
+                        }
+                    }
+                }
+            }
+
+            // 3. Reorder or update folderId for items that moved
+            for (let targetIdx = 0; targetIdx < expectedList.length; targetIdx++) {
+                const exp = expectedList[targetIdx];
+                const curList = calc.getState().expressions?.list || [];
+                const curIdx = curList.findIndex((it) => it.id === exp.id);
+                if (curIdx === -1) return false;
+                const curItem = curList[curIdx];
+                const folderChanged =
+                    (curItem.folderId || "") !== (exp.folderId || "");
+                if (curIdx !== targetIdx || folderChanged) {
+                    if (exp.type === "folder" || exp.id === mySelectedId) {
+                        return false;
+                    }
+                    calc.controller.dispatch({
+                        type: "remove-item-by-id",
+                        id: exp.id,
+                    });
+                    const afterRemove = calc.getState().expressions?.list || [];
+                    const cloned = JSON.parse(JSON.stringify(exp));
+                    calc.controller.dispatch({
+                        type: "insert-item-at-index",
+                        state: cloned,
+                        index: Math.min(targetIdx, afterRemove.length),
+                        focus: false,
+                        folderId: cloned.folderId || undefined,
+                    });
+                }
+            }
+
+            // 4. Verify final list structure matches expectedList
+            const finalList = calc.getState().expressions?.list || [];
+            if (finalList.length !== expectedList.length) return false;
+            for (let i = 0; i < expectedList.length; i++) {
+                const actual = finalList[i];
+                const exp = expectedList[i];
+                if (
+                    actual.id !== exp.id ||
+                    actual.type !== exp.type ||
+                    (actual.folderId || "") !== (exp.folderId || "")
+                ) {
+                    return false;
+                }
+            }
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
     const applyDiffBatchWithSetState = (batch) => {
         const state = calc.getState();
         const list = state.expressions?.list || [];
@@ -1043,7 +1192,10 @@
     };
 
     const handleIncomingDiff = (msg) => {
-        if (queuedDiffs.length === 0 && tryApplyWithoutSetState(msg)) {
+        if (
+            queuedDiffs.length === 0 &&
+            (tryApplyWithoutSetState(msg) || tryApplyWithController(msg))
+        ) {
             setTimeout(renderCursors, 50);
             return;
         }
