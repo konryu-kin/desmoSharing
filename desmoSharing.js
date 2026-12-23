@@ -1049,17 +1049,6 @@
 
         const mySelectedId = calc.selectedExpressionId || null;
 
-        // Avoid touching a moved folder directly (removing a folder also removes its children)
-        for (let i = 0; i < expectedList.length; i++) {
-            const exp = expectedList[i];
-            if (exp.type === "folder" && initialMap.has(exp.id)) {
-                const oldIdx = initialList.findIndex((it) => it.id === exp.id);
-                if (oldIdx !== i && hasOrder) {
-                    return false;
-                }
-            }
-        }
-
         try {
             markRemoteApply();
 
