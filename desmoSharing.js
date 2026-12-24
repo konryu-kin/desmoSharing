@@ -1573,11 +1573,7 @@
                 (msg.peers || []).forEach((otherId) => {
                     if (typeof otherId !== "string") return;
                     allowedPeers.add(otherId);
-                    if (
-                        !connections.has(otherId) &&
-                        otherId !== peer.id &&
-                        peer.id < otherId
-                    ) {
+                    if (!connections.has(otherId) && otherId !== peer.id) {
                         window.connectToPeer(otherId);
                     }
                 });
