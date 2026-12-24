@@ -997,7 +997,36 @@
         });
     }
 
+    const isInListEditOrStyleMenu = () => {
+        try {
+            if (typeof calc.controller?.isInEditListMode === "function") {
+                if (calc.controller.isInEditListMode()) return true;
+            }
+            if (
+                document.querySelector(".dcg-edit-list-mode, .dcg-options-menu")
+            ) {
+                return true;
+            }
+        } catch {}
+        return false;
+    };
+
+    document.addEventListener(
+        "click",
+        () => {
+            if (queuedDiffs.length > 0) {
+                setTimeout(() => {
+                    if (queuedDiffs.length > 0 && !isInListEditOrStyleMenu()) {
+                        flushQueuedDiffs();
+                    }
+                }, 80);
+            }
+        },
+        true,
+    );
+
     const isUserActivelyTyping = () => {
+        if (isInListEditOrStyleMenu()) return true;
         if (isComposing) return true;
         if (!isInsideExpPanel(document.activeElement)) return false;
         return Date.now() - lastLocalInputAt < TYPING_DEFER_MS;
@@ -1429,12 +1458,13 @@
     const flushQueuedDiffs = () => {
         if (queuedDiffs.length === 0) return;
         if (isUserActivelyTyping()) {
-            const remaining = isComposing
-                ? 500
-                : Math.max(
-                      250,
-                      TYPING_DEFER_MS - (Date.now() - lastLocalInputAt),
-                  );
+            const remaining =
+                isComposing || isInListEditOrStyleMenu()
+                    ? 500
+                    : Math.max(
+                          250,
+                          TYPING_DEFER_MS - (Date.now() - lastLocalInputAt),
+                      );
             scheduleFlushQueuedDiffs(remaining);
             return;
         }
@@ -1457,7 +1487,9 @@
         }
         if (isUserActivelyTyping()) {
             queuedDiffs.push(msg);
-            scheduleFlushQueuedDiffs(TYPING_DEFER_MS);
+            scheduleFlushQueuedDiffs(
+                isInListEditOrStyleMenu() ? 500 : TYPING_DEFER_MS,
+            );
             return;
         }
         const batch = queuedDiffs.splice(0, queuedDiffs.length);
