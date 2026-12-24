@@ -530,6 +530,7 @@
         }
         allowedPeers.clear();
         kickedPeers.clear();
+        historyEntries.length = 0;
         isHost = true;
         hostPeerId = null;
         isPendingApproval = false;
@@ -1429,11 +1430,15 @@
         }
         if (isPendingApproval && connections.size === 0) {
             isPendingApproval = false;
+            const statusEl = document.getElementById("collab-status");
+            if (statusEl && statusEl.textContent.includes("待っています")) {
+                setStatus("ホストとの接続が切れました", true);
+            }
         }
         if (changed) renderMemberList();
     };
 
-    function setupConnection(conn, isInitiator) {
+    function setupConnection(conn, isInitiator, silent = false) {
         if (
             connections.has(conn.peer) ||
             pendingPeers.has(conn.peer) ||
@@ -1499,10 +1504,12 @@
                     try {
                         conn.close();
                     } catch {}
-                    setStatus(
-                        "接続がタイムアウトしました（IDや通信環境を確認してください）",
-                        true,
-                    );
+                    if (!silent) {
+                        setStatus(
+                            "接続がタイムアウトしました（IDや通信環境を確認してください）",
+                            true,
+                        );
+                    }
                 }
             }, 15000);
             connectTimers.set(conn.peer, timeoutId);
@@ -1754,7 +1761,7 @@
             setHostLostVisible(false);
             setStatus("接続中...");
         }
-        setupConnection(peer.connect(targetId), true);
+        setupConnection(peer.connect(targetId), true, silent);
     };
 
     let diffTimer = null;
