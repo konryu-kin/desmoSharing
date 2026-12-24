@@ -620,9 +620,11 @@
             `${entry.timeLabel} (${entry.exprCount}件) の状態に巻き戻しますか？\n参加メンバー全員に反映されます。`,
         );
         if (!ok) return;
-        const restoredState = JSON.parse(entry.stateJson);
+        const restoredState = sanitizeStateForSend(JSON.parse(entry.stateJson));
         markRemoteApply();
         calc.setState(restoredState, { allowUndo: false });
+        ensureDistinctNextItemId();
+        finishRemoteApply();
         broadcast({ type: "restore", state: restoredState });
         setTimeout(renderCursors, 50);
     };
@@ -743,30 +745,107 @@
     };
     renderMemberList();
 
-    const serializeItemForSync = (item) => {
-        if (item && item.type === "folder") {
-            const { collapsed, ...rest } = item;
-            return JSON.stringify(rest);
+    const ensureDistinctNextItemId = () => {
+        const lm = calc.controller?.listModel;
+        if (!lm || typeof lm.__nextItemId !== "number") return;
+        const list = calc.getState().expressions?.list || [];
+        const maxExisting = list.reduce(
+            (m, it) => Math.max(m, Number(it.id) || 0),
+            0,
+        );
+        const minBase = Math.max(maxExisting + 1, 100000);
+        if (lm.__nextItemId < minBase) {
+            lm.__nextItemId = minBase + Math.floor(Math.random() * 800000);
         }
-        return JSON.stringify(item);
     };
 
-    const preserveLocalFolderCollapsed = (incoming, existing) => {
-        if (
-            !incoming ||
-            incoming.type !== "folder" ||
-            !existing ||
-            existing.type !== "folder"
-        ) {
-            return incoming;
+    const bumpNextItemIdIfNeeded = (id) => {
+        const lm = calc.controller?.listModel;
+        if (!lm || typeof lm.__nextItemId !== "number") return;
+        const num = Number(id);
+        if (Number.isFinite(num) && num >= lm.__nextItemId) {
+            lm.__nextItemId = num + 1;
         }
-        const copy = { ...incoming };
-        if (Object.prototype.hasOwnProperty.call(existing, "collapsed")) {
-            copy.collapsed = existing.collapsed;
-        } else {
-            delete copy.collapsed;
+    };
+
+    ensureDistinctNextItemId();
+
+    const stripLocalOnlyProps = (item) => {
+        if (!item || typeof item !== "object") return item;
+        let copy = item;
+        if (
+            copy.type === "folder" &&
+            Object.prototype.hasOwnProperty.call(copy, "collapsed")
+        ) {
+            const { collapsed, ...rest } = copy;
+            copy = rest;
+        }
+        if (
+            copy.slider &&
+            typeof copy.slider === "object" &&
+            Object.prototype.hasOwnProperty.call(copy.slider, "isPlaying")
+        ) {
+            const { isPlaying, ...restSlider } = copy.slider;
+            copy = { ...copy, slider: restSlider };
         }
         return copy;
+    };
+
+    const sanitizeStateForSend = (state) => {
+        if (!state || !state.expressions || !Array.isArray(state.expressions.list)) {
+            return state;
+        }
+        return {
+            ...state,
+            expressions: {
+                ...state.expressions,
+                list: state.expressions.list.map((it) => {
+                    if (
+                        it &&
+                        it.slider &&
+                        typeof it.slider === "object" &&
+                        Object.prototype.hasOwnProperty.call(
+                            it.slider,
+                            "isPlaying",
+                        )
+                    ) {
+                        const { isPlaying, ...restSlider } = it.slider;
+                        return { ...it, slider: restSlider };
+                    }
+                    return it;
+                }),
+            },
+        };
+    };
+
+    const serializeItemForSync = (item) =>
+        JSON.stringify(stripLocalOnlyProps(item));
+
+    const preserveLocalOnlyProps = (incoming, existing) => {
+        const clean = stripLocalOnlyProps(incoming);
+        if (!clean || !existing) return clean;
+        let result = clean;
+        if (clean.type === "folder" && existing.type === "folder") {
+            result = { ...result };
+            if (Object.prototype.hasOwnProperty.call(existing, "collapsed")) {
+                result.collapsed = existing.collapsed;
+            } else {
+                delete result.collapsed;
+            }
+        }
+        if (
+            existing.slider &&
+            typeof existing.slider === "object" &&
+            Object.prototype.hasOwnProperty.call(existing.slider, "isPlaying") &&
+            result.slider &&
+            typeof result.slider === "object"
+        ) {
+            result = {
+                ...result,
+                slider: { ...result.slider, isPlaying: existing.slider.isPlaying },
+            };
+        }
+        return result;
     };
 
     const takeSnapshot = () => {
@@ -856,7 +935,16 @@
         remoteReleaseTimer = setTimeout(() => {
             ({ map: lastExpressions, order: lastOrder } = takeSnapshot());
             isApplyingRemote = false;
-        }, 350);
+        }, 80);
+    };
+
+    const finishRemoteApply = () => {
+        ({ map: lastExpressions, order: lastOrder } = takeSnapshot());
+        clearTimeout(remoteReleaseTimer);
+        remoteReleaseTimer = setTimeout(() => {
+            ({ map: lastExpressions, order: lastOrder } = takeSnapshot());
+            isApplyingRemote = false;
+        }, 80);
     };
 
     const TYPING_DEFER_MS = 3000;
@@ -1031,16 +1119,138 @@
         restoreFocus(saved);
     };
 
+    const findFolderEndIndex = (list, folderId) => {
+        const fIdx = list.findIndex(
+            (it) => it.type === "folder" && it.id === folderId,
+        );
+        if (fIdx === -1) return -1;
+        let end = fIdx + 1;
+        while (
+            end < list.length &&
+            list[end].type !== "folder" &&
+            list[end].folderId === folderId
+        ) {
+            end++;
+        }
+        return end;
+    };
+
+    const computeNextList = (initialList, batch) => {
+        let list = initialList.slice();
+        for (const msg of batch) {
+            const upserts = Array.isArray(msg.upserts) ? msg.upserts : [];
+            const deletes = Array.isArray(msg.deletes) ? msg.deletes : [];
+            const inserts =
+                msg.inserts && typeof msg.inserts === "object"
+                    ? msg.inserts
+                    : null;
+
+            if (deletes.length > 0) {
+                const delSet = new Set(deletes);
+                list = list.filter((it) => !delSet.has(it.id));
+            }
+
+            for (const item of upserts) {
+                const existingIdx = list.findIndex((it) => it.id === item.id);
+                if (existingIdx !== -1) {
+                    list[existingIdx] = preserveLocalOnlyProps(
+                        item,
+                        list[existingIdx],
+                    );
+                } else {
+                    const clean = preserveLocalOnlyProps(item, null);
+                    let insertIdx = list.length;
+                    if (
+                        inserts &&
+                        Object.prototype.hasOwnProperty.call(inserts, clean.id)
+                    ) {
+                        const afterId = inserts[clean.id];
+                        if (afterId === null) {
+                            insertIdx = 0;
+                        } else if (typeof afterId === "string") {
+                            const afterIdx = list.findIndex(
+                                (it) => it.id === afterId,
+                            );
+                            if (afterIdx !== -1) {
+                                insertIdx = afterIdx + 1;
+                            } else if (clean.folderId) {
+                                const fEnd = findFolderEndIndex(
+                                    list,
+                                    clean.folderId,
+                                );
+                                if (fEnd !== -1) insertIdx = fEnd;
+                            }
+                        }
+                    } else if (clean.folderId) {
+                        const fEnd = findFolderEndIndex(list, clean.folderId);
+                        if (fEnd !== -1) insertIdx = fEnd;
+                    }
+                    list.splice(insertIdx, 0, clean);
+                }
+            }
+
+            if (Array.isArray(msg.order)) {
+                const orderSet = new Set(msg.order);
+                const itemMap = new Map(list.map((it) => [it.id, it]));
+                const leftoverAnchors = [];
+                for (let i = 0; i < list.length; i++) {
+                    const it = list[i];
+                    if (!orderSet.has(it.id)) {
+                        let prevKnownId = null;
+                        for (let j = i - 1; j >= 0; j--) {
+                            if (orderSet.has(list[j].id)) {
+                                prevKnownId = list[j].id;
+                                break;
+                            }
+                        }
+                        leftoverAnchors.push({ item: it, prevKnownId });
+                    }
+                }
+                const reordered = [];
+                for (const id of msg.order) {
+                    if (itemMap.has(id)) {
+                        reordered.push(itemMap.get(id));
+                        itemMap.delete(id);
+                    }
+                }
+                for (const { item, prevKnownId } of leftoverAnchors) {
+                    let insertIdx = reordered.length;
+                    if (prevKnownId !== null) {
+                        const aIdx = reordered.findIndex(
+                            (it) => it.id === prevKnownId,
+                        );
+                        if (aIdx !== -1) insertIdx = aIdx + 1;
+                    } else if (item.folderId) {
+                        const fEnd = findFolderEndIndex(
+                            reordered,
+                            item.folderId,
+                        );
+                        if (fEnd !== -1) insertIdx = fEnd;
+                    }
+                    reordered.splice(insertIdx, 0, item);
+                }
+                list = reordered;
+            }
+        }
+        return list;
+    };
+
     const tryApplyWithoutSetState = (msg) => {
         const upserts = Array.isArray(msg.upserts) ? msg.upserts : [];
         const deletes = Array.isArray(msg.deletes) ? msg.deletes : [];
         const hasOrder = Array.isArray(msg.order);
+        const hasInserts =
+            msg.inserts &&
+            typeof msg.inserts === "object" &&
+            Object.keys(msg.inserts).length > 0;
+        if (hasOrder || hasInserts) return false;
 
         const state = calc.getState();
         const list = state.expressions?.list || [];
         const existingMap = new Map(list.map((item) => [item.id, item]));
 
-        const allUpsertsSafe = upserts.every((item) => {
+        const cleanedUpserts = [];
+        for (const item of upserts) {
             if (
                 !item ||
                 item.type !== "expression" ||
@@ -1050,43 +1260,24 @@
                 return false;
             }
             const prev = existingMap.get(item.id);
-            if (prev) {
-                return (
-                    prev.type === "expression" &&
-                    (prev.folderId || null) === (item.folderId || null)
-                );
-            }
-            return !item.folderId;
-        });
-        if (!allUpsertsSafe) return false;
-
-        if (hasOrder) {
-            const deleteSet = new Set(deletes);
-            const expectedIds = list
-                .map((item) => item.id)
-                .filter((id) => !deleteSet.has(id));
-            const expectedSet = new Set(expectedIds);
-            for (const item of upserts) {
-                if (!expectedSet.has(item.id)) {
-                    expectedIds.push(item.id);
-                    expectedSet.add(item.id);
-                }
-            }
+            if (!prev) return false;
             if (
-                msg.order.length !== expectedIds.length ||
-                msg.order.some((id, idx) => id !== expectedIds[idx])
+                prev.type !== "expression" ||
+                (prev.folderId || null) !== (item.folderId || null)
             ) {
                 return false;
             }
+            cleanedUpserts.push(preserveLocalOnlyProps(item, prev));
         }
 
         markRemoteApply();
         if (deletes.length > 0) {
             calc.removeExpressions(deletes.map((id) => ({ id })));
         }
-        if (upserts.length > 0) {
-            calc.setExpressions(upserts);
+        if (cleanedUpserts.length > 0) {
+            calc.setExpressions(cleanedUpserts);
         }
+        finishRemoteApply();
         return true;
     };
 
@@ -1095,33 +1286,13 @@
 
         const upserts = Array.isArray(msg.upserts) ? msg.upserts : [];
         const deletes = Array.isArray(msg.deletes) ? msg.deletes : [];
-        const hasOrder = Array.isArray(msg.order);
 
         const state = calc.getState();
         const initialList = state.expressions?.list || [];
         const initialMap = new Map(initialList.map((item) => [item.id, item]));
         const upsertMap = new Map(upserts.map((item) => [item.id, item]));
 
-        const expectedMap = new Map(initialList.map((item) => [item.id, item]));
-        for (const id of deletes) expectedMap.delete(id);
-        for (const item of upserts) {
-            expectedMap.set(
-                item.id,
-                preserveLocalFolderCollapsed(item, expectedMap.get(item.id)),
-            );
-        }
-
-        const baseOrder = hasOrder
-            ? msg.order
-            : initialList.map((item) => item.id);
-        const expectedList = [];
-        for (const id of baseOrder) {
-            if (expectedMap.has(id)) {
-                expectedList.push(expectedMap.get(id));
-                expectedMap.delete(id);
-            }
-        }
-        for (const leftover of expectedMap.values()) expectedList.push(leftover);
+        const expectedList = computeNextList(initialList, [msg]);
         if (expectedList.length === 0) return false;
 
         const mySelectedId = calc.selectedExpressionId || null;
@@ -1154,6 +1325,7 @@
                         focus: false,
                         folderId: cloned.folderId || undefined,
                     });
+                    bumpNextItemIdIfNeeded(cloned.id);
                 } else if (upsertMap.has(exp.id)) {
                     const curItem = curList[curIdx];
                     const folderChanged =
@@ -1210,6 +1382,7 @@
                         focus: false,
                         folderId: cloned.folderId || undefined,
                     });
+                    bumpNextItemIdIfNeeded(cloned.id);
                 }
             }
 
@@ -1227,6 +1400,7 @@
                     return false;
                 }
             }
+            finishRemoteApply();
             return true;
         } catch {
             return false;
@@ -1236,36 +1410,12 @@
     const applyDiffBatchWithSetState = (batch) => {
         const state = calc.getState();
         const list = state.expressions?.list || [];
-        const itemMap = new Map(list.map((item) => [item.id, item]));
-        let baseOrder = list.map((item) => item.id);
-
-        for (const msg of batch) {
-            const upserts = Array.isArray(msg.upserts) ? msg.upserts : [];
-            const deletes = Array.isArray(msg.deletes) ? msg.deletes : [];
-            for (const id of deletes) itemMap.delete(id);
-            for (const item of upserts) {
-                itemMap.set(
-                    item.id,
-                    preserveLocalFolderCollapsed(item, itemMap.get(item.id)),
-                );
-            }
-            if (Array.isArray(msg.order)) {
-                baseOrder = msg.order;
-            }
-        }
-
-        const nextList = [];
-        for (const id of baseOrder) {
-            if (itemMap.has(id)) {
-                nextList.push(itemMap.get(id));
-                itemMap.delete(id);
-            }
-        }
-        for (const leftover of itemMap.values()) nextList.push(leftover);
-
+        const nextList = computeNextList(list, batch);
         if (!state.expressions) state.expressions = {};
         state.expressions.list = nextList;
         setStatePreservingFocus(state);
+        ensureDistinctNextItemId();
+        finishRemoteApply();
     };
 
     const scheduleFlushQueuedDiffs = (delayMs = TYPING_DEFER_MS) => {
@@ -1295,6 +1445,9 @@
     };
 
     const handleIncomingDiff = (msg) => {
+        if (!isApplyingRemote && diffTimer !== null) {
+            flushLocalDiffNow();
+        }
         if (
             queuedDiffs.length === 0 &&
             (tryApplyWithoutSetState(msg) || tryApplyWithController(msg))
@@ -1341,7 +1494,7 @@
             if (!conn.open || !connections.has(conn.peer)) return;
             conn.send({
                 type: "init",
-                state: calc.getState(),
+                state: sanitizeStateForSend(calc.getState()),
                 peers,
             });
         }, 30);
@@ -1637,7 +1790,11 @@
                 setHostLostVisible(false);
                 setStatus("");
                 markRemoteApply();
-                calc.setState(msg.state, { allowUndo: false });
+                calc.setState(sanitizeStateForSend(msg.state), {
+                    allowUndo: false,
+                });
+                ensureDistinctNextItemId();
+                finishRemoteApply();
                 (msg.peers || []).forEach((otherId) => {
                     if (typeof otherId !== "string") return;
                     allowedPeers.add(otherId);
@@ -1651,10 +1808,22 @@
                 queuedDiffs.length = 0;
                 clearTimeout(flushTimer);
                 markRemoteApply();
-                setStatePreservingFocus(msg.state);
+                setStatePreservingFocus(sanitizeStateForSend(msg.state));
+                ensureDistinctNextItemId();
+                finishRemoteApply();
                 setTimeout(renderCursors, 50);
             } else if (msg.type === "diff") {
                 if (isPendingApproval) return;
+                const sanitizedInserts =
+                    msg.inserts && typeof msg.inserts === "object"
+                        ? Object.fromEntries(
+                              Object.entries(msg.inserts).filter(
+                                  ([k, v]) =>
+                                      typeof k === "string" &&
+                                      (v === null || typeof v === "string"),
+                              ),
+                          )
+                        : null;
                 const sanitizedMsg = {
                     upserts: Array.isArray(msg.upserts)
                         ? msg.upserts.filter(
@@ -1667,6 +1836,7 @@
                     deletes: Array.isArray(msg.deletes)
                         ? msg.deletes.filter((id) => typeof id === "string")
                         : [],
+                    inserts: sanitizedInserts,
                     order: Array.isArray(msg.order)
                         ? msg.order.filter((id) => typeof id === "string")
                         : null,
@@ -1765,43 +1935,58 @@
     };
 
     let diffTimer = null;
+    const flushLocalDiffNow = () => {
+        clearTimeout(diffTimer);
+        diffTimer = null;
+        if (isApplyingRemote || isPendingApproval) return;
+        const currentList = calc.getState().expressions?.list || [];
+        const currentMap = new Map();
+        const currentOrder = [];
+        const upserts = [];
+        const deletes = [];
+        const inserts = {};
+        let hasInserts = false;
+
+        for (let i = 0; i < currentList.length; i++) {
+            const item = currentList[i];
+            const serialized = serializeItemForSync(item);
+            currentMap.set(item.id, serialized);
+            currentOrder.push(item.id);
+            if (!lastExpressions.has(item.id)) {
+                upserts.push(stripLocalOnlyProps(item));
+                inserts[item.id] = i > 0 ? currentList[i - 1].id : null;
+                hasInserts = true;
+            } else if (lastExpressions.get(item.id) !== serialized) {
+                upserts.push(stripLocalOnlyProps(item));
+            }
+        }
+        for (const oldId of lastExpressions.keys()) {
+            if (!currentMap.has(oldId)) deletes.push(oldId);
+        }
+        const prevCommon = lastOrder.filter((id) => currentMap.has(id));
+        const curCommon = currentOrder.filter((id) => lastExpressions.has(id));
+        const reordered =
+            prevCommon.length !== curCommon.length ||
+            prevCommon.some((id, idx) => id !== curCommon[idx]);
+
+        lastExpressions = currentMap;
+        lastOrder = currentOrder;
+
+        if (upserts.length > 0 || deletes.length > 0 || reordered) {
+            broadcast({
+                type: "diff",
+                upserts,
+                deletes,
+                inserts: hasInserts ? inserts : null,
+                order: reordered ? currentOrder : null,
+            });
+        }
+    };
+
     const scheduleDiff = () => {
         if (isApplyingRemote || isPendingApproval) return;
         clearTimeout(diffTimer);
-        diffTimer = setTimeout(() => {
-            if (isApplyingRemote) return;
-            const currentList = calc.getState().expressions?.list || [];
-            const currentMap = new Map();
-            const currentOrder = [];
-            const upserts = [];
-            const deletes = [];
-
-            for (const item of currentList) {
-                const serialized = serializeItemForSync(item);
-                currentMap.set(item.id, serialized);
-                currentOrder.push(item.id);
-                if (lastExpressions.get(item.id) !== serialized)
-                    upserts.push(item);
-            }
-            for (const oldId of lastExpressions.keys()) {
-                if (!currentMap.has(oldId)) deletes.push(oldId);
-            }
-            const orderChanged =
-                currentOrder.length !== lastOrder.length ||
-                currentOrder.some((id, idx) => id !== lastOrder[idx]);
-
-            lastExpressions = currentMap;
-            lastOrder = currentOrder;
-
-            if (upserts.length > 0 || deletes.length > 0 || orderChanged) {
-                broadcast({
-                    type: "diff",
-                    upserts,
-                    deletes,
-                    order: orderChanged ? currentOrder : null,
-                });
-            }
-        }, 250);
+        diffTimer = setTimeout(flushLocalDiffNow, 250);
     };
 
     let lastSelectedId = calc.selectedExpressionId || null;
