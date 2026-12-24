@@ -198,6 +198,19 @@
       border-top: 1px solid #d0d7de;
       padding-top: 8px;
     }
+    .collab-host-lost {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      background: #fff8c5;
+      border: 1px solid #eed888;
+      border-radius: 6px;
+      font-size: 11px;
+      color: #6b4c00;
+    }
+    .collab-host-lost.visible { display: flex; }
+    .collab-host-lost-msg { font-weight: bold; }
     .collab-row { display: flex; gap: 4px; }
     .collab-input {
       flex: 1; min-width: 0; padding: 5px 7px;
@@ -362,6 +375,10 @@
         </div>
         <div id="collab-status" class="collab-status"></div>
       </div>
+      <div id="collab-host-lost" class="collab-host-lost">
+        <span class="collab-host-lost-msg">ホストからの通信が切断されました</span>
+        <button id="collab-become-host-btn" class="collab-btn">自分をホストにする</button>
+      </div>
       <div class="collab-members-section">
         <span class="collab-label" id="collab-member-count">参加メンバー (1人)</span>
         <ul class="collab-members" id="collab-member-list"></ul>
@@ -487,6 +504,11 @@
             : "collab-status visible";
     };
 
+    const setHostLostVisible = (visible) => {
+        const el = document.getElementById("collab-host-lost");
+        if (el) el.classList.toggle("visible", Boolean(visible));
+    };
+
     const becomeGuest = () => {
         if (!isHost) return;
         isHost = false;
@@ -496,6 +518,39 @@
         if (hostSection) hostSection.classList.add("hidden");
         setActiveTab("join");
     };
+
+    const promoteToHost = () => {
+        if (isHost) return;
+        for (const [otherId, otherConn] of Array.from(connections.entries())) {
+            cleanupPeer(otherId);
+            try {
+                if (otherConn.open) otherConn.send({ type: "leave" });
+                otherConn.close();
+            } catch {}
+        }
+        allowedPeers.clear();
+        kickedPeers.clear();
+        isHost = true;
+        hostPeerId = null;
+        isPendingApproval = false;
+        setHostLostVisible(false);
+        setStatus("");
+        const hostSection = document.getElementById("collab-host-section");
+        if (hostSection) hostSection.classList.remove("hidden");
+        const approvalToggle = document.getElementById("collab-approval-toggle");
+        requireApproval = Boolean(approvalToggle && approvalToggle.checked);
+        recordHistory(true);
+        clearInterval(historyTimer);
+        historyTimer = setInterval(
+            () => recordHistory(false),
+            HISTORY_INTERVAL_MS,
+        );
+        setActiveTab("invite");
+        renderMemberList();
+    };
+    document
+        .getElementById("collab-become-host-btn")
+        .addEventListener("click", promoteToHost);
 
     document
         .getElementById("collab-approval-toggle")
@@ -1368,6 +1423,9 @@
         }
         if (peerId === hostPeerId) {
             hostPeerId = null;
+            if (!isHost) {
+                setHostLostVisible(true);
+            }
         }
         if (isPendingApproval && connections.size === 0) {
             isPendingApproval = false;
@@ -1519,7 +1577,9 @@
             if (msg.type === "kicked") {
                 if (isHost || (hostPeerId && conn.peer !== hostPeerId)) return;
                 isPendingApproval = false;
+                hostPeerId = null;
                 allowedPeers.clear();
+                setHostLostVisible(false);
                 setActiveTab("join");
                 setStatus("ホストによって退出（キック）されました", true);
                 for (const [otherId, otherConn] of Array.from(
@@ -1567,6 +1627,7 @@
                 isPendingApproval = false;
                 hostPeerId = conn.peer;
                 allowedPeers.add(conn.peer);
+                setHostLostVisible(false);
                 setStatus("");
                 markRemoteApply();
                 calc.setState(msg.state, { allowUndo: false });
@@ -1689,6 +1750,7 @@
         if (isHost && connections.size === 0 && pendingPeers.size === 0) {
             becomeGuest();
         }
+        setHostLostVisible(false);
         setStatus("接続中...");
         setupConnection(peer.connect(targetId), true);
     };
