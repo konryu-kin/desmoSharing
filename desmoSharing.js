@@ -1635,7 +1635,7 @@
                     if (typeof otherId !== "string") return;
                     allowedPeers.add(otherId);
                     if (!connections.has(otherId) && otherId !== peer.id) {
-                        window.connectToPeer(otherId);
+                        window.connectToPeer(otherId, { silent: true });
                     }
                 });
                 setTimeout(renderCursors, 50);
@@ -1738,7 +1738,7 @@
     });
     peer.on("connection", (conn) => setupConnection(conn, false));
 
-    window.connectToPeer = (targetId) => {
+    window.connectToPeer = (targetId, { silent = false } = {}) => {
         if (
             !targetId ||
             targetId === peer.id ||
@@ -1750,8 +1750,10 @@
         if (isHost && connections.size === 0 && pendingPeers.size === 0) {
             becomeGuest();
         }
-        setHostLostVisible(false);
-        setStatus("接続中...");
+        if (!silent) {
+            setHostLostVisible(false);
+            setStatus("接続中...");
+        }
         setupConnection(peer.connect(targetId), true);
     };
 
