@@ -450,8 +450,16 @@
     const connectTimers = new Map();
     const remoteCursors = new Map();
     const lastSeen = new Map();
+    const allowedPeers = new Set();
+    const kickedPeers = new Set();
+    const MAX_PENDING_PEERS = 10;
     const HEARTBEAT_INTERVAL_MS = 5000;
     const HEARTBEAT_TIMEOUT_MS = 20000;
+
+    const sanitizeName = (name) => {
+        const s = String(name || "").trim().slice(0, 24);
+        return s || "匿名";
+    };
     let isHost = true;
     let requireApproval = false;
     let isPendingApproval = false;
@@ -1250,21 +1258,37 @@
         setTimeout(renderCursors, 50);
     };
 
+    const notifyPeerAllowed = (newPeerId) => {
+        if (!isHost) return;
+        for (const [id, c] of connections.entries()) {
+            if (id !== newPeerId && c.open) {
+                try {
+                    c.send({ type: "peer-allowed", peerId: newPeerId });
+                } catch {}
+            }
+        }
+    };
+
     const sendInitToPeer = (conn) => {
         if (!conn.open) return;
+        notifyPeerAllowed(conn.peer);
         conn.send({
             type: "cursor",
             name: myName,
             color: myColor,
             exprId: calc.selectedExpressionId || null,
         });
-        conn.send({
-            type: "init",
-            state: calc.getState(),
-            peers: Array.from(connections.keys()).filter(
-                (id) => id !== conn.peer,
-            ),
-        });
+        const peers = Array.from(connections.keys()).filter(
+            (id) => id !== conn.peer,
+        );
+        setTimeout(() => {
+            if (!conn.open || !connections.has(conn.peer)) return;
+            conn.send({
+                type: "init",
+                state: calc.getState(),
+                peers,
+            });
+        }, 30);
     };
 
     const approvePeer = (peerId) => {
@@ -1313,6 +1337,7 @@
             `${displayName} をキック（強制切断）しますか？`,
         );
         if (!ok) return;
+        kickedPeers.add(peerId);
         if (conn.open) {
             try {
                 conn.send({ type: "kicked" });
@@ -1357,6 +1382,42 @@
             conn.peer === peer.id
         ) {
             return;
+        }
+
+        if (isHost && !isInitiator) {
+            if (kickedPeers.has(conn.peer)) {
+                conn.on("open", () => {
+                    try {
+                        conn.send({ type: "kicked" });
+                    } catch {}
+                    setTimeout(() => {
+                        try {
+                            conn.close();
+                        } catch {}
+                    }, 50);
+                });
+                return;
+            }
+            if (requireApproval && pendingPeers.size >= MAX_PENDING_PEERS) {
+                conn.on("open", () => {
+                    try {
+                        conn.send({ type: "rejected" });
+                    } catch {}
+                    setTimeout(() => {
+                        try {
+                            conn.close();
+                        } catch {}
+                    }, 50);
+                });
+                return;
+            }
+        } else if (!isHost && !isInitiator) {
+            if (!allowedPeers.has(conn.peer)) {
+                try {
+                    conn.close();
+                } catch {}
+                return;
+            }
         }
 
         const needsApproval = isHost && !isInitiator && requireApproval;
@@ -1404,21 +1465,17 @@
             if (isInitiator && !hostPeerId) {
                 setStatus("接続完了・同期を待っています...");
             }
+            if (isHost && !isInitiator) {
+                sendInitToPeer(conn);
+                renderMemberList();
+                return;
+            }
             conn.send({
                 type: "cursor",
                 name: myName,
                 color: myColor,
                 exprId: calc.selectedExpressionId || null,
             });
-            if (isHost && !isInitiator) {
-                conn.send({
-                    type: "init",
-                    state: calc.getState(),
-                    peers: Array.from(connections.keys()).filter(
-                        (id) => id !== conn.peer,
-                    ),
-                });
-            }
             renderMemberList();
         });
 
@@ -1438,7 +1495,7 @@
             if (pendingPeers.has(conn.peer)) {
                 if (msg.type === "cursor") {
                     const entry = pendingPeers.get(conn.peer);
-                    entry.name = String(msg.name || "匿名");
+                    entry.name = sanitizeName(msg.name);
                     entry.color = msg.color || "#57606a";
                     entry.exprId = msg.exprId || null;
                     renderMemberList();
@@ -1462,6 +1519,7 @@
             if (msg.type === "kicked") {
                 if (isHost || (hostPeerId && conn.peer !== hostPeerId)) return;
                 isPendingApproval = false;
+                allowedPeers.clear();
                 setActiveTab("join");
                 setStatus("ホストによって退出（キック）されました", true);
                 for (const [otherId, otherConn] of Array.from(
@@ -1474,8 +1532,14 @@
                 }
                 return;
             }
+            if (msg.type === "peer-allowed" && typeof msg.peerId === "string") {
+                if (isHost || !hostPeerId || conn.peer !== hostPeerId) return;
+                allowedPeers.add(msg.peerId);
+                return;
+            }
             if (msg.type === "peer-kicked" && typeof msg.peerId === "string") {
                 if (isHost || !hostPeerId || conn.peer !== hostPeerId) return;
+                allowedPeers.delete(msg.peerId);
                 const targetConn = connections.get(msg.peerId);
                 cleanupPeer(msg.peerId);
                 if (targetConn) {
@@ -1487,7 +1551,7 @@
             }
             if (msg.type === "cursor") {
                 remoteCursors.set(conn.peer, {
-                    name: String(msg.name || "匿名"),
+                    name: sanitizeName(msg.name),
                     color: msg.color || "#57606a",
                     exprId: msg.exprId || null,
                 });
@@ -1502,10 +1566,13 @@
                 clearTimeout(flushTimer);
                 isPendingApproval = false;
                 hostPeerId = conn.peer;
+                allowedPeers.add(conn.peer);
                 setStatus("");
                 markRemoteApply();
                 calc.setState(msg.state, { allowUndo: false });
                 (msg.peers || []).forEach((otherId) => {
+                    if (typeof otherId !== "string") return;
+                    allowedPeers.add(otherId);
                     if (
                         !connections.has(otherId) &&
                         otherId !== peer.id &&
@@ -1524,7 +1591,23 @@
                 setTimeout(renderCursors, 50);
             } else if (msg.type === "diff") {
                 if (isPendingApproval) return;
-                handleIncomingDiff(msg);
+                const sanitizedMsg = {
+                    upserts: Array.isArray(msg.upserts)
+                        ? msg.upserts.filter(
+                              (it) =>
+                                  it &&
+                                  typeof it === "object" &&
+                                  typeof it.id === "string",
+                          )
+                        : [],
+                    deletes: Array.isArray(msg.deletes)
+                        ? msg.deletes.filter((id) => typeof id === "string")
+                        : [],
+                    order: Array.isArray(msg.order)
+                        ? msg.order.filter((id) => typeof id === "string")
+                        : null,
+                };
+                handleIncomingDiff(sanitizedMsg);
             }
         });
 
