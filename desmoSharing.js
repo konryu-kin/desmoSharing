@@ -631,10 +631,23 @@
 
         for (const [peerId] of connections.entries()) {
             const info = remoteCursors.get(peerId);
+            const displayName = info
+                ? info.name
+                : `接続中... (${peerId.slice(0, 5)})`;
+            const actions = [];
+            if (isHost) {
+                const kickBtn = document.createElement("button");
+                kickBtn.className = "collab-btn danger mini";
+                kickBtn.textContent = "キック";
+                kickBtn.title = `${displayName} をキック`;
+                kickBtn.addEventListener("click", () => kickPeer(peerId));
+                actions.push(kickBtn);
+            }
             appendMemberRow(
                 listEl,
                 info ? info.color : "#8c959f",
-                info ? info.name : `接続中... (${peerId.slice(0, 5)})`,
+                displayName,
+                actions,
             );
         }
 
@@ -1290,6 +1303,30 @@
         renderMemberList();
     };
 
+    const kickPeer = (peerId) => {
+        if (!isHost) return;
+        const conn = connections.get(peerId);
+        if (!conn) return;
+        const displayName =
+            remoteCursors.get(peerId)?.name || peerId.slice(0, 5);
+        const ok = confirm(
+            `${displayName} をキック（強制切断）しますか？`,
+        );
+        if (!ok) return;
+        if (conn.open) {
+            try {
+                conn.send({ type: "kicked" });
+            } catch {}
+        }
+        cleanupPeer(peerId);
+        broadcast({ type: "peer-kicked", peerId });
+        setTimeout(() => {
+            try {
+                conn.close();
+            } catch {}
+        }, 50);
+    };
+
     const cleanupPeer = (peerId) => {
         let changed = false;
         lastSeen.delete(peerId);
@@ -1420,6 +1457,32 @@
                 try {
                     conn.close();
                 } catch {}
+                return;
+            }
+            if (msg.type === "kicked") {
+                if (isHost || (hostPeerId && conn.peer !== hostPeerId)) return;
+                isPendingApproval = false;
+                setActiveTab("join");
+                setStatus("ホストによって退出（キック）されました", true);
+                for (const [otherId, otherConn] of Array.from(
+                    connections.entries(),
+                )) {
+                    cleanupPeer(otherId);
+                    try {
+                        otherConn.close();
+                    } catch {}
+                }
+                return;
+            }
+            if (msg.type === "peer-kicked" && typeof msg.peerId === "string") {
+                if (isHost || !hostPeerId || conn.peer !== hostPeerId) return;
+                const targetConn = connections.get(msg.peerId);
+                cleanupPeer(msg.peerId);
+                if (targetConn) {
+                    try {
+                        targetConn.close();
+                    } catch {}
+                }
                 return;
             }
             if (msg.type === "cursor") {
