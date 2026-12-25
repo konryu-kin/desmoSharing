@@ -29,14 +29,28 @@
         return;
     }
 
+    const NAME_STORAGE_KEY = "desmoSharing:userName";
+    let savedName = "";
+    try {
+        savedName = localStorage.getItem(NAME_STORAGE_KEY) || "";
+    } catch {}
+    const defaultName =
+        savedName && savedName.trim()
+            ? savedName.trim().slice(0, 24)
+            : "User_" + Math.floor(Math.random() * 1000);
     const rawName = prompt(
         "共同編集で表示するユーザー名を入力してください:",
-        "User_" + Math.floor(Math.random() * 1000),
+        defaultName,
     );
     const myName =
         rawName && rawName.trim()
             ? rawName.trim().slice(0, 24)
             : "匿名ユーザー";
+    if (rawName && rawName.trim()) {
+        try {
+            localStorage.setItem(NAME_STORAGE_KEY, myName);
+        } catch {}
+    }
 
     const getUserColor = (name) => {
         let h = 2166136261;
@@ -147,12 +161,13 @@
         min-height: 32px;
       }
     }
-    #desmos-collab-panel.minimized { width: 150px; }
+    #desmos-collab-panel.minimized { width: auto; min-width: 150px; max-width: 240px; }
     #desmos-collab-panel.minimized .collab-body { display: none; }
     .collab-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 6px;
       padding: 8px 10px;
       background: #f6f8fa;
       border-bottom: 1px solid #d0d7de;
@@ -160,6 +175,24 @@
       cursor: pointer;
       user-select: none;
     }
+    .collab-header-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .collab-header-badge {
+      display: none;
+      font-size: 10px;
+      font-weight: bold;
+      color: #fff;
+      background: #2f72dc;
+      padding: 1px 6px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .collab-header-badge.visible { display: inline-block; }
+    .collab-header-badge.danger { background: #cf222e; }
     .collab-body { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
     .collab-tabs {
       display: flex;
@@ -244,6 +277,32 @@
       background: #eef1f4;
       color: #24292f !important;
       -webkit-text-fill-color: #24292f;
+    }
+    #desmos-collab-panel .collab-btn.disabled {
+      background: #c8cfd6;
+      color: #f6f8fa !important;
+      -webkit-text-fill-color: #f6f8fa;
+      cursor: not-allowed;
+    }
+    #desmos-collab-panel .collab-btn.disabled:hover {
+      background: #c8cfd6;
+    }
+    .collab-member-name.jumpable {
+      cursor: pointer;
+    }
+    .collab-member-name.jumpable:hover {
+      text-decoration: underline;
+      color: #2f72dc;
+    }
+    .collab-leave-row {
+      display: none;
+      margin-top: 6px;
+    }
+    .collab-leave-row.visible { display: flex; }
+    #desmos-collab-panel .collab-leave-btn {
+      width: 100%;
+      padding: 4px 8px;
+      font-size: 11px;
     }
     .collab-label { font-size: 11px; color: #57606a; margin-bottom: 2px; display: block; }
     .collab-members {
@@ -332,7 +391,10 @@
     panel.id = "desmos-collab-panel";
     panel.innerHTML = `
     <div class="collab-header" id="collab-toggle" title="クリックで開閉">
-      <span>desmoSharing</span>
+      <span class="collab-header-left">
+        <span>desmoSharing</span>
+        <span id="collab-header-badge" class="collab-header-badge"></span>
+      </span>
       <span id="collab-toggle-icon">−</span>
     </div>
     <div class="collab-body">
@@ -382,6 +444,9 @@
       <div class="collab-members-section">
         <span class="collab-label" id="collab-member-count">参加メンバー (1人)</span>
         <ul class="collab-members" id="collab-member-list"></ul>
+        <div id="collab-leave-row" class="collab-leave-row">
+          <button id="collab-leave-btn" class="collab-btn subtle collab-leave-btn">部屋から退出する</button>
+        </div>
       </div>
     </div>
   `;
@@ -411,8 +476,14 @@
 
     document.getElementById("collab-toggle").addEventListener("click", () => {
         panel.classList.toggle("minimized");
-        document.getElementById("collab-toggle-icon").textContent =
-            panel.classList.contains("minimized") ? "+" : "−";
+        const isMin = panel.classList.contains("minimized");
+        document.getElementById("collab-toggle-icon").textContent = isMin
+            ? "+"
+            : "−";
+        if (!isMin && isKickedNotice) {
+            isKickedNotice = false;
+            updateHeaderBadge();
+        }
     });
 
     const setActiveTab = (mode) => {
@@ -439,6 +510,7 @@
     document
         .getElementById("collab-copy-btn")
         .addEventListener("click", async () => {
+            if (!isHost) return;
             const idInput = document.getElementById("collab-my-id");
             if (!idInput.value || idInput.value === "発行中...") return;
             try {
@@ -504,9 +576,39 @@
             : "collab-status visible";
     };
 
+    let isHostLostVisible = false;
+    let isKickedNotice = false;
+
+    const updateHeaderBadge = () => {
+        const badgeEl = document.getElementById("collab-header-badge");
+        if (!badgeEl) return;
+        if (isHost && pendingPeers.size > 0) {
+            badgeEl.textContent = `承認待ち ${pendingPeers.size}`;
+            badgeEl.className = "collab-header-badge visible";
+            return;
+        }
+        if ((!isHost && isHostLostVisible) || isKickedNotice) {
+            badgeEl.textContent = "切断";
+            badgeEl.className = "collab-header-badge visible danger";
+            return;
+        }
+        badgeEl.textContent = "";
+        badgeEl.className = "collab-header-badge";
+    };
+
+    const syncCopyButtonState = () => {
+        const copyBtn = document.getElementById("collab-copy-btn");
+        if (!copyBtn) return;
+        copyBtn.classList.toggle("disabled", !isHost);
+        copyBtn.setAttribute("aria-disabled", String(!isHost));
+        copyBtn.title = isHost ? "" : "ホストの ID でしか招待できません";
+    };
+
     const setHostLostVisible = (visible) => {
+        isHostLostVisible = Boolean(visible);
         const el = document.getElementById("collab-host-lost");
-        if (el) el.classList.toggle("visible", Boolean(visible));
+        if (el) el.classList.toggle("visible", isHostLostVisible);
+        updateHeaderBadge();
     };
 
     const becomeGuest = () => {
@@ -516,6 +618,8 @@
         historyTimer = null;
         const hostSection = document.getElementById("collab-host-section");
         if (hostSection) hostSection.classList.add("hidden");
+        syncCopyButtonState();
+        updateHeaderBadge();
         setActiveTab("join");
     };
 
@@ -538,6 +642,7 @@
         setStatus("");
         const hostSection = document.getElementById("collab-host-section");
         if (hostSection) hostSection.classList.remove("hidden");
+        syncCopyButtonState();
         const approvalToggle = document.getElementById("collab-approval-toggle");
         requireApproval = Boolean(approvalToggle && approvalToggle.checked);
         recordHistory(true);
@@ -552,6 +657,59 @@
     document
         .getElementById("collab-become-host-btn")
         .addEventListener("click", promoteToHost);
+
+    const leaveRoom = () => {
+        if (connections.size === 0 && pendingPeers.size === 0) return;
+        const ok = confirm(
+            "共同編集から退出しますか？（グラフの内容はそのまま残ります）",
+        );
+        if (!ok) return;
+        hostPeerId = null;
+        isPendingApproval = false;
+        const allConns = [
+            ...connections.values(),
+            ...Array.from(pendingPeers.values()).map((e) => e.conn),
+        ];
+        connections.clear();
+        pendingPeers.clear();
+        for (const timer of connectTimers.values()) clearTimeout(timer);
+        connectTimers.clear();
+        remoteCursors.clear();
+        lastSeen.clear();
+        allowedPeers.clear();
+        kickedPeers.clear();
+        for (const conn of allConns) {
+            try {
+                if (conn.open) conn.send({ type: "leave" });
+                conn.close();
+            } catch {}
+        }
+        setHostLostVisible(false);
+        if (!isHost) {
+            isHost = true;
+            historyEntries.length = 0;
+            const hostSection = document.getElementById("collab-host-section");
+            if (hostSection) hostSection.classList.remove("hidden");
+            syncCopyButtonState();
+            recordHistory(true);
+            clearInterval(historyTimer);
+            historyTimer = setInterval(
+                () => recordHistory(false),
+                HISTORY_INTERVAL_MS,
+            );
+        }
+        renderCursors();
+        renderMemberList();
+        setStatus("退出しました");
+        setTimeout(() => {
+            const el = document.getElementById("collab-status");
+            if (el && el.textContent === "退出しました") setStatus("");
+        }, 3000);
+    };
+    document
+        .getElementById("collab-leave-btn")
+        .addEventListener("click", leaveRoom);
+    syncCopyButtonState();
 
     document
         .getElementById("collab-approval-toggle")
@@ -664,16 +822,59 @@
             if (e.key === "Enter") triggerConnect();
         });
 
-    const appendMemberRow = (listEl, color, text, actions = []) => {
+    const resolveCursorTargetExprId = (exprId, list) => {
+        if (!exprId) return null;
+        const item = list.find((it) => it.id === exprId);
+        if (item && item.folderId) {
+            const folder = list.find(
+                (it) => it.type === "folder" && it.id === item.folderId,
+            );
+            if (folder && folder.collapsed) {
+                return folder.id;
+            }
+            const directEl = document.querySelector(
+                `.dcg-expressionitem[expr-id="${CSS.escape(exprId)}"]`,
+            );
+            if (!directEl && folder) {
+                return folder.id;
+            }
+        }
+        return exprId;
+    };
+
+    const jumpToPeerExpr = (peerId) => {
+        const info = remoteCursors.get(peerId);
+        if (!info || !info.exprId) return;
+        const list = calc.getState().expressions?.list || [];
+        const targetId = resolveCursorTargetExprId(info.exprId, list);
+        if (!targetId) return;
+        const domEl = document.querySelector(
+            `.dcg-expressionitem[expr-id="${CSS.escape(targetId)}"]`,
+        );
+        if (domEl && typeof domEl.scrollIntoView === "function") {
+            domEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+    };
+
+    const appendMemberRow = (
+        listEl,
+        color,
+        text,
+        actions = [],
+        onClick = null,
+    ) => {
         const li = document.createElement("li");
         li.className = "collab-member-item";
         const dot = document.createElement("span");
         dot.className = "collab-dot";
         dot.style.backgroundColor = color;
         const label = document.createElement("span");
-        label.className = "collab-member-name";
+        label.className = onClick
+            ? "collab-member-name jumpable"
+            : "collab-member-name";
         label.textContent = text;
-        label.title = text;
+        label.title = onClick ? `${text}（クリックで選択中の行へ移動）` : text;
+        if (onClick) label.addEventListener("click", onClick);
         li.append(dot, label, ...actions);
         listEl.appendChild(li);
     };
@@ -697,23 +898,30 @@
 
         for (const [peerId] of connections.entries()) {
             const info = remoteCursors.get(peerId);
-            const displayName = info
+            const baseName = info
                 ? info.name
                 : `接続中... (${peerId.slice(0, 5)})`;
+            const displayName =
+                !isHost && peerId === hostPeerId
+                    ? `${baseName} (ホスト)`
+                    : baseName;
             const actions = [];
             if (isHost) {
                 const kickBtn = document.createElement("button");
                 kickBtn.className = "collab-btn danger mini";
                 kickBtn.textContent = "キック";
-                kickBtn.title = `${displayName} をキック`;
+                kickBtn.title = `${baseName} をキック`;
                 kickBtn.addEventListener("click", () => kickPeer(peerId));
                 actions.push(kickBtn);
             }
+            const onJump =
+                info && info.exprId ? () => jumpToPeerExpr(peerId) : null;
             appendMemberRow(
                 listEl,
                 info ? info.color : "#8c959f",
                 displayName,
                 actions,
+                onJump,
             );
         }
 
@@ -742,6 +950,15 @@
                 );
             }
         }
+
+        const leaveRow = document.getElementById("collab-leave-row");
+        if (leaveRow) {
+            leaveRow.classList.toggle(
+                "visible",
+                connections.size > 0 || pendingPeers.size > 0,
+            );
+        }
+        updateHeaderBadge();
     };
     renderMemberList();
 
@@ -861,11 +1078,14 @@
     let { map: lastExpressions, order: lastOrder } = takeSnapshot();
 
     const renderCursors = () => {
+        const list = calc.getState().expressions?.list || [];
         const byExpr = new Map();
         for (const info of remoteCursors.values()) {
             if (!info.exprId) continue;
-            if (!byExpr.has(info.exprId)) byExpr.set(info.exprId, []);
-            byExpr.get(info.exprId).push(info);
+            const targetId = resolveCursorTargetExprId(info.exprId, list);
+            if (!targetId) continue;
+            if (!byExpr.has(targetId)) byExpr.set(targetId, []);
+            byExpr.get(targetId).push(info);
         }
 
         const activeFrames = new Set();
@@ -1781,6 +2001,8 @@
                 hostPeerId = null;
                 allowedPeers.clear();
                 setHostLostVisible(false);
+                isKickedNotice = true;
+                updateHeaderBadge();
                 setActiveTab("join");
                 setStatus("ホストによって退出（キック）されました", true);
                 for (const [otherId, otherConn] of Array.from(
@@ -1836,6 +2058,7 @@
                 });
                 ensureDistinctNextItemId();
                 finishRemoteApply();
+                renderMemberList();
                 (msg.peers || []).forEach((otherId) => {
                     if (typeof otherId !== "string") return;
                     allowedPeers.add(otherId);
@@ -1852,6 +2075,7 @@
                 setStatePreservingFocus(sanitizeStateForSend(msg.state));
                 ensureDistinctNextItemId();
                 finishRemoteApply();
+                renderMemberList();
                 setTimeout(renderCursors, 50);
             } else if (msg.type === "diff") {
                 if (isPendingApproval) return;
@@ -1969,6 +2193,7 @@
             becomeGuest();
         }
         if (!silent) {
+            isKickedNotice = false;
             setHostLostVisible(false);
             setStatus("接続中...");
         }
