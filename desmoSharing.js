@@ -186,13 +186,13 @@
       font-size: 10px;
       font-weight: bold;
       color: #fff;
-      background: #cf222e;
+      background: #2f72dc;
       padding: 1px 6px;
       border-radius: 999px;
       white-space: nowrap;
     }
     .collab-header-badge.visible { display: inline-block; }
-    .collab-header-badge.warn { background: #9a6700; }
+    .collab-header-badge.danger { background: #cf222e; }
     .collab-body { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
     .collab-tabs {
       display: flex;
@@ -582,7 +582,7 @@
         }
         if (!isHost && isHostLostVisible) {
             badgeEl.textContent = "切断";
-            badgeEl.className = "collab-header-badge visible warn";
+            badgeEl.className = "collab-header-badge visible danger";
             return;
         }
         badgeEl.textContent = "";
