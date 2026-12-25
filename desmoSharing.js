@@ -1610,6 +1610,15 @@
         if (peerId === hostPeerId) {
             hostPeerId = null;
             if (!isHost) {
+                allowedPeers.clear();
+                for (const [otherId, otherConn] of Array.from(
+                    connections.entries(),
+                )) {
+                    cleanupPeer(otherId);
+                    try {
+                        otherConn.close();
+                    } catch {}
+                }
                 setHostLostVisible(true);
             }
         }
