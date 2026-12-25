@@ -476,8 +476,14 @@
 
     document.getElementById("collab-toggle").addEventListener("click", () => {
         panel.classList.toggle("minimized");
-        document.getElementById("collab-toggle-icon").textContent =
-            panel.classList.contains("minimized") ? "+" : "−";
+        const isMin = panel.classList.contains("minimized");
+        document.getElementById("collab-toggle-icon").textContent = isMin
+            ? "+"
+            : "−";
+        if (!isMin && isKickedNotice) {
+            isKickedNotice = false;
+            updateHeaderBadge();
+        }
     });
 
     const setActiveTab = (mode) => {
@@ -571,6 +577,7 @@
     };
 
     let isHostLostVisible = false;
+    let isKickedNotice = false;
 
     const updateHeaderBadge = () => {
         const badgeEl = document.getElementById("collab-header-badge");
@@ -580,7 +587,7 @@
             badgeEl.className = "collab-header-badge visible";
             return;
         }
-        if (!isHost && isHostLostVisible) {
+        if ((!isHost && isHostLostVisible) || isKickedNotice) {
             badgeEl.textContent = "切断";
             badgeEl.className = "collab-header-badge visible danger";
             return;
@@ -1994,6 +2001,8 @@
                 hostPeerId = null;
                 allowedPeers.clear();
                 setHostLostVisible(false);
+                isKickedNotice = true;
+                updateHeaderBadge();
                 setActiveTab("join");
                 setStatus("ホストによって退出（キック）されました", true);
                 for (const [otherId, otherConn] of Array.from(
@@ -2184,6 +2193,7 @@
             becomeGuest();
         }
         if (!silent) {
+            isKickedNotice = false;
             setHostLostVisible(false);
             setStatus("接続中...");
         }
