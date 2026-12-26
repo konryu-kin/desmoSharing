@@ -541,6 +541,7 @@
     const lastSeen = new Map();
     const allowedPeers = new Set();
     const kickedPeers = new Set();
+    const unverifiedConns = new Map();
     const MAX_PENDING_PEERS = 10;
     const HEARTBEAT_INTERVAL_MS = 5000;
     const HEARTBEAT_TIMEOUT_MS = 20000;
@@ -962,17 +963,29 @@
     };
     renderMemberList();
 
+    const myIdBlockStart =
+        (100 + Math.floor(Math.random() * 8000)) * 10000;
+    let myNextLocalId = myIdBlockStart;
+
     const ensureDistinctNextItemId = () => {
         const lm = calc.controller?.listModel;
         if (!lm || typeof lm.__nextItemId !== "number") return;
-        const list = calc.getState().expressions?.list || [];
-        const maxExisting = list.reduce(
-            (m, it) => Math.max(m, Number(it.id) || 0),
-            0,
+        const existingIds = new Set(
+            (calc.getState().expressions?.list || []).map((it) => String(it.id)),
         );
-        const minBase = Math.max(maxExisting + 1, 100000);
-        if (lm.__nextItemId < minBase) {
-            lm.__nextItemId = minBase + Math.floor(Math.random() * 800000);
+        while (existingIds.has(String(myNextLocalId))) {
+            myNextLocalId++;
+        }
+        if (
+            lm.__nextItemId < myIdBlockStart ||
+            lm.__nextItemId >= myIdBlockStart + 10000
+        ) {
+            lm.__nextItemId = myNextLocalId;
+        } else {
+            while (existingIds.has(String(lm.__nextItemId))) {
+                lm.__nextItemId++;
+            }
+            myNextLocalId = lm.__nextItemId;
         }
     };
 
@@ -980,8 +993,14 @@
         const lm = calc.controller?.listModel;
         if (!lm || typeof lm.__nextItemId !== "number") return;
         const num = Number(id);
-        if (Number.isFinite(num) && num >= lm.__nextItemId) {
+        if (Number.isFinite(num) && num === lm.__nextItemId) {
             lm.__nextItemId = num + 1;
+            if (
+                lm.__nextItemId >= myIdBlockStart &&
+                lm.__nextItemId < myIdBlockStart + 10000
+            ) {
+                myNextLocalId = Math.max(myNextLocalId, lm.__nextItemId);
+            }
         }
     };
 
@@ -1742,14 +1761,11 @@
         const peers = Array.from(connections.keys()).filter(
             (id) => id !== conn.peer,
         );
-        setTimeout(() => {
-            if (!conn.open || !connections.has(conn.peer)) return;
-            conn.send({
-                type: "init",
-                state: sanitizeStateForSend(calc.getState()),
-                peers,
-            });
-        }, 30);
+        conn.send({
+            type: "init",
+            state: sanitizeStateForSend(calc.getState()),
+            peers,
+        });
     };
 
     const approvePeer = (peerId) => {
@@ -1852,13 +1868,38 @@
         if (changed) renderMemberList();
     };
 
-    function setupConnection(conn, isInitiator, silent = false) {
-        if (
-            connections.has(conn.peer) ||
-            pendingPeers.has(conn.peer) ||
-            conn.peer === peer.id
-        ) {
+    const promoteUnverifiedConn = (peerId) => {
+        const entry = unverifiedConns.get(peerId);
+        if (!entry) return;
+        unverifiedConns.delete(peerId);
+        clearTimeout(entry.timer);
+        setupConnection(entry.conn, false, false, entry.buffered);
+    };
+
+    function setupConnection(
+        conn,
+        isInitiator,
+        silent = false,
+        bufferedMsgs = [],
+    ) {
+        if (conn.peer === peer.id || pendingPeers.has(conn.peer)) {
             return;
+        }
+        if (connections.has(conn.peer)) {
+            const existing = connections.get(conn.peer);
+            if (!isInitiator && existing && !existing.open && peer.id > conn.peer) {
+                cleanupPeer(conn.peer);
+                try {
+                    existing.close();
+                } catch {}
+            } else {
+                if (!isInitiator) {
+                    try {
+                        conn.close();
+                    } catch {}
+                }
+                return;
+            }
         }
 
         if (isHost && !isInitiator) {
@@ -1890,9 +1931,38 @@
             }
         } else if (!isHost && !isInitiator) {
             if (!allowedPeers.has(conn.peer)) {
-                try {
-                    conn.close();
-                } catch {}
+                if (
+                    kickedPeers.has(conn.peer) ||
+                    unverifiedConns.has(conn.peer)
+                ) {
+                    try {
+                        conn.close();
+                    } catch {}
+                    return;
+                }
+                const buffered = [];
+                conn.on("data", (m) => {
+                    if (unverifiedConns.has(conn.peer) && buffered.length < 16) {
+                        buffered.push(m);
+                    }
+                });
+                const timer = setTimeout(() => {
+                    const entry = unverifiedConns.get(conn.peer);
+                    if (entry && entry.conn === conn) {
+                        unverifiedConns.delete(conn.peer);
+                        try {
+                            conn.close();
+                        } catch {}
+                    }
+                }, 500);
+                unverifiedConns.set(conn.peer, { conn, timer, buffered });
+                conn.on("close", () => {
+                    const entry = unverifiedConns.get(conn.peer);
+                    if (entry && entry.conn === conn) {
+                        clearTimeout(entry.timer);
+                        unverifiedConns.delete(conn.peer);
+                    }
+                });
                 return;
             }
         }
@@ -1929,7 +1999,7 @@
             connectTimers.set(conn.peer, timeoutId);
         }
 
-        conn.on("open", () => {
+        const handleOpen = () => {
             const timer = connectTimers.get(conn.peer);
             if (timer) {
                 clearTimeout(timer);
@@ -1956,9 +2026,14 @@
                 exprId: calc.selectedExpressionId || null,
             });
             renderMemberList();
-        });
+        };
+        if (conn.open) {
+            handleOpen();
+        } else {
+            conn.on("open", handleOpen);
+        }
 
-        conn.on("data", (msg) => {
+        const handleData = (msg) => {
             if (!msg || typeof msg !== "object") return;
             lastSeen.set(conn.peer, Date.now());
 
@@ -2016,12 +2091,22 @@
                 return;
             }
             if (msg.type === "peer-allowed" && typeof msg.peerId === "string") {
-                if (isHost || !hostPeerId || conn.peer !== hostPeerId) return;
+                if (isHost || (hostPeerId && conn.peer !== hostPeerId)) return;
+                kickedPeers.delete(msg.peerId);
                 allowedPeers.add(msg.peerId);
+                promoteUnverifiedConn(msg.peerId);
+                if (
+                    msg.peerId !== peer.id &&
+                    !connections.has(msg.peerId) &&
+                    peer.id < msg.peerId
+                ) {
+                    window.connectToPeer(msg.peerId, { silent: true });
+                }
                 return;
             }
             if (msg.type === "peer-kicked" && typeof msg.peerId === "string") {
                 if (isHost || !hostPeerId || conn.peer !== hostPeerId) return;
+                kickedPeers.add(msg.peerId);
                 allowedPeers.delete(msg.peerId);
                 const targetConn = connections.get(msg.peerId);
                 cleanupPeer(msg.peerId);
@@ -2062,7 +2147,12 @@
                 (msg.peers || []).forEach((otherId) => {
                     if (typeof otherId !== "string") return;
                     allowedPeers.add(otherId);
-                    if (!connections.has(otherId) && otherId !== peer.id) {
+                    promoteUnverifiedConn(otherId);
+                    if (
+                        !connections.has(otherId) &&
+                        otherId !== peer.id &&
+                        peer.id < otherId
+                    ) {
                         window.connectToPeer(otherId, { silent: true });
                     }
                 });
@@ -2108,9 +2198,17 @@
                 };
                 handleIncomingDiff(sanitizedMsg);
             }
-        });
+        };
+        conn.on("data", handleData);
+        if (bufferedMsgs.length > 0) {
+            for (const m of bufferedMsgs) handleData(m);
+        }
 
-        const cleanup = () => cleanupPeer(conn.peer);
+        const cleanup = () => {
+            if (connections.get(conn.peer) === conn || pendingPeers.get(conn.peer)?.conn === conn) {
+                cleanupPeer(conn.peer);
+            }
+        };
         conn.on("close", cleanup);
         conn.on("error", cleanup);
     }
