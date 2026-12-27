@@ -967,9 +967,19 @@
         (100 + Math.floor(Math.random() * 8000)) * 10000;
     let myNextLocalId = myIdBlockStart;
 
+    const getNextItemIdOwner = () => {
+        if (typeof calc.controller?.__nextItemId === "number") {
+            return calc.controller;
+        }
+        if (typeof calc.controller?.listModel?.__nextItemId === "number") {
+            return calc.controller.listModel;
+        }
+        return null;
+    };
+
     const ensureDistinctNextItemId = () => {
-        const lm = calc.controller?.listModel;
-        if (!lm || typeof lm.__nextItemId !== "number") return;
+        const owner = getNextItemIdOwner();
+        if (!owner) return;
         const existingIds = new Set(
             (calc.getState().expressions?.list || []).map((it) => String(it.id)),
         );
@@ -977,29 +987,29 @@
             myNextLocalId++;
         }
         if (
-            lm.__nextItemId < myIdBlockStart ||
-            lm.__nextItemId >= myIdBlockStart + 10000
+            owner.__nextItemId < myIdBlockStart ||
+            owner.__nextItemId >= myIdBlockStart + 10000
         ) {
-            lm.__nextItemId = myNextLocalId;
+            owner.__nextItemId = myNextLocalId;
         } else {
-            while (existingIds.has(String(lm.__nextItemId))) {
-                lm.__nextItemId++;
+            while (existingIds.has(String(owner.__nextItemId))) {
+                owner.__nextItemId++;
             }
-            myNextLocalId = lm.__nextItemId;
+            myNextLocalId = owner.__nextItemId;
         }
     };
 
     const bumpNextItemIdIfNeeded = (id) => {
-        const lm = calc.controller?.listModel;
-        if (!lm || typeof lm.__nextItemId !== "number") return;
+        const owner = getNextItemIdOwner();
+        if (!owner) return;
         const num = Number(id);
-        if (Number.isFinite(num) && num === lm.__nextItemId) {
-            lm.__nextItemId = num + 1;
+        if (Number.isFinite(num) && num === owner.__nextItemId) {
+            owner.__nextItemId = num + 1;
             if (
-                lm.__nextItemId >= myIdBlockStart &&
-                lm.__nextItemId < myIdBlockStart + 10000
+                owner.__nextItemId >= myIdBlockStart &&
+                owner.__nextItemId < myIdBlockStart + 10000
             ) {
-                myNextLocalId = Math.max(myNextLocalId, lm.__nextItemId);
+                myNextLocalId = Math.max(myNextLocalId, owner.__nextItemId);
             }
         }
     };
