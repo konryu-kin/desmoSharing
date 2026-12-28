@@ -480,8 +480,8 @@
         document.getElementById("collab-toggle-icon").textContent = isMin
             ? "+"
             : "−";
-        if (!isMin && isKickedNotice) {
-            isKickedNotice = false;
+        if (!isMin && isDisconnectedNotice) {
+            isDisconnectedNotice = false;
             updateHeaderBadge();
         }
     });
@@ -539,9 +539,7 @@
     const connectTimers = new Map();
     const remoteCursors = new Map();
     const lastSeen = new Map();
-    const allowedPeers = new Set();
     const kickedPeers = new Set();
-    const unverifiedConns = new Map();
     const MAX_PENDING_PEERS = 10;
     const HEARTBEAT_INTERVAL_MS = 5000;
     const HEARTBEAT_TIMEOUT_MS = 20000;
@@ -555,7 +553,6 @@
     let isPendingApproval = false;
     let hostPeerId = null;
     let isApplyingRemote = false;
-    let remoteReleaseTimer = null;
 
     const HISTORY_INTERVAL_MS = 2 * 60 * 1000;
     const MAX_HISTORY = 30;
@@ -578,7 +575,7 @@
     };
 
     let isHostLostVisible = false;
-    let isKickedNotice = false;
+    let isDisconnectedNotice = false;
 
     const updateHeaderBadge = () => {
         const badgeEl = document.getElementById("collab-header-badge");
@@ -588,7 +585,7 @@
             badgeEl.className = "collab-header-badge visible";
             return;
         }
-        if ((!isHost && isHostLostVisible) || isKickedNotice) {
+        if ((!isHost && isHostLostVisible) || isDisconnectedNotice) {
             badgeEl.textContent = "切断";
             badgeEl.className = "collab-header-badge visible danger";
             return;
@@ -633,7 +630,7 @@
                 otherConn.close();
             } catch {}
         }
-        allowedPeers.clear();
+        remoteCursors.clear();
         kickedPeers.clear();
         historyEntries.length = 0;
         isHost = true;
@@ -653,6 +650,7 @@
             HISTORY_INTERVAL_MS,
         );
         setActiveTab("invite");
+        renderCursors();
         renderMemberList();
     };
     document
@@ -677,7 +675,6 @@
         connectTimers.clear();
         remoteCursors.clear();
         lastSeen.clear();
-        allowedPeers.clear();
         kickedPeers.clear();
         for (const conn of allConns) {
             try {
@@ -780,10 +777,10 @@
         );
         if (!ok) return;
         const restoredState = sanitizeStateForSend(JSON.parse(entry.stateJson));
-        markRemoteApply();
-        calc.setState(restoredState, { allowUndo: false });
-        ensureDistinctNextItemId();
-        finishRemoteApply();
+        withRemoteApply(() => {
+            calc.setState(restoredState, { allowUndo: false });
+            ensureDistinctNextItemId();
+        });
         broadcast({ type: "restore", state: restoredState });
         setTimeout(renderCursors, 50);
     };
@@ -885,11 +882,17 @@
         const countEl = document.getElementById("collab-member-count");
         if (!listEl || !countEl) return;
 
+        const memberIds = isHost
+            ? Array.from(connections.keys())
+            : remoteCursors.size > 0
+              ? Array.from(remoteCursors.keys())
+              : Array.from(connections.keys());
+
         const pendingSuffix =
             isHost && pendingPeers.size > 0
                 ? ` / 承認待ち ${pendingPeers.size}人`
                 : "";
-        countEl.textContent = `参加メンバー (${1 + connections.size}人${pendingSuffix})`;
+        countEl.textContent = `参加メンバー (${1 + memberIds.length}人${pendingSuffix})`;
         listEl.innerHTML = "";
         appendMemberRow(
             listEl,
@@ -897,13 +900,13 @@
             isHost ? `${myName} (自分・ホスト)` : `${myName} (自分)`,
         );
 
-        for (const [peerId] of connections.entries()) {
+        for (const peerId of memberIds) {
             const info = remoteCursors.get(peerId);
             const baseName = info
                 ? info.name
                 : `接続中... (${peerId.slice(0, 5)})`;
             const displayName =
-                !isHost && peerId === hostPeerId
+                !isHost && (peerId === hostPeerId || info?.isHost)
                     ? `${baseName} (ホスト)`
                     : baseName;
             const actions = [];
@@ -1178,22 +1181,22 @@
         }
     };
 
-    const markRemoteApply = () => {
-        isApplyingRemote = true;
-        clearTimeout(remoteReleaseTimer);
-        remoteReleaseTimer = setTimeout(() => {
-            ({ map: lastExpressions, order: lastOrder } = takeSnapshot());
-            isApplyingRemote = false;
-        }, 80);
+    const broadcastExcept = (excludePeerId, payload) => {
+        if (isPendingApproval) return;
+        for (const [id, conn] of connections.entries()) {
+            if (id !== excludePeerId && conn.open) conn.send(payload);
+        }
     };
 
-    const finishRemoteApply = () => {
-        ({ map: lastExpressions, order: lastOrder } = takeSnapshot());
-        clearTimeout(remoteReleaseTimer);
-        remoteReleaseTimer = setTimeout(() => {
+    const withRemoteApply = (fn) => {
+        const prev = isApplyingRemote;
+        isApplyingRemote = true;
+        try {
+            return fn();
+        } finally {
             ({ map: lastExpressions, order: lastOrder } = takeSnapshot());
-            isApplyingRemote = false;
-        }, 80);
+            isApplyingRemote = prev;
+        }
     };
 
     const TYPING_DEFER_MS = 3000;
@@ -1548,14 +1551,14 @@
             cleanedUpserts.push(preserveLocalOnlyProps(item, prev));
         }
 
-        markRemoteApply();
-        if (deletes.length > 0) {
-            calc.removeExpressions(deletes.map((id) => ({ id })));
-        }
-        if (cleanedUpserts.length > 0) {
-            calc.setExpressions(cleanedUpserts);
-        }
-        finishRemoteApply();
+        withRemoteApply(() => {
+            if (deletes.length > 0) {
+                calc.removeExpressions(deletes.map((id) => ({ id })));
+            }
+            if (cleanedUpserts.length > 0) {
+                calc.setExpressions(cleanedUpserts);
+            }
+        });
         return true;
     };
 
@@ -1576,124 +1579,133 @@
         const mySelectedId = calc.selectedExpressionId || null;
 
         try {
-            markRemoteApply();
-
-            // 1. Remove deleted items
-            for (const id of deletes) {
-                if (initialMap.has(id)) {
-                    calc.controller.dispatch({
-                        type: "remove-item-by-id",
-                        id,
-                    });
+            return withRemoteApply(() => {
+                // 1. Remove deleted items
+                for (const id of deletes) {
+                    if (initialMap.has(id)) {
+                        calc.controller.dispatch({
+                            type: "remove-item-by-id",
+                            id,
+                        });
+                    }
                 }
-            }
 
-            // 2. Insert new items at their target positions, and update existing items in-place
-            for (let targetIdx = 0; targetIdx < expectedList.length; targetIdx++) {
-                const exp = expectedList[targetIdx];
-                const curList = calc.getState().expressions?.list || [];
-                const curIdx = curList.findIndex((it) => it.id === exp.id);
+                // 2. Insert new items at their target positions, and update existing items in-place
+                for (
+                    let targetIdx = 0;
+                    targetIdx < expectedList.length;
+                    targetIdx++
+                ) {
+                    const exp = expectedList[targetIdx];
+                    const curList = calc.getState().expressions?.list || [];
+                    const curIdx = curList.findIndex((it) => it.id === exp.id);
 
-                if (curIdx === -1) {
-                    const cloned = JSON.parse(JSON.stringify(exp));
-                    calc.controller.dispatch({
-                        type: "insert-item-at-index",
-                        state: cloned,
-                        index: Math.min(targetIdx, curList.length),
-                        focus: false,
-                        folderId: cloned.folderId || undefined,
-                    });
-                    bumpNextItemIdIfNeeded(cloned.id);
-                } else if (upsertMap.has(exp.id)) {
-                    const curItem = curList[curIdx];
-                    const folderChanged =
-                        (curItem.folderId || "") !== (exp.folderId || "");
-                    if (
-                        !folderChanged &&
-                        curItem.type === "expression" &&
-                        exp.type === "expression" &&
-                        typeof exp.latex === "string" &&
-                        exp.latex.length > 0
-                    ) {
-                        calc.setExpressions([exp]);
-                    } else if (!folderChanged && curItem.type === exp.type) {
-                        if (exp.id !== mySelectedId) {
-                            calc.controller.dispatch({
-                                type: "replace-item-at-index",
-                                state: JSON.parse(JSON.stringify(exp)),
-                                index: curIdx,
-                                focus: false,
-                            });
-                        } else if (
+                    if (curIdx === -1) {
+                        const cloned = JSON.parse(JSON.stringify(exp));
+                        calc.controller.dispatch({
+                            type: "insert-item-at-index",
+                            state: cloned,
+                            index: Math.min(targetIdx, curList.length),
+                            focus: false,
+                            folderId: cloned.folderId || undefined,
+                        });
+                        bumpNextItemIdIfNeeded(cloned.id);
+                    } else if (upsertMap.has(exp.id)) {
+                        const curItem = curList[curIdx];
+                        const folderChanged =
+                            (curItem.folderId || "") !== (exp.folderId || "");
+                        if (
+                            !folderChanged &&
+                            curItem.type === "expression" &&
                             exp.type === "expression" &&
-                            typeof exp.latex === "string"
+                            typeof exp.latex === "string" &&
+                            exp.latex.length > 0
                         ) {
                             calc.setExpressions([exp]);
+                        } else if (!folderChanged && curItem.type === exp.type) {
+                            if (exp.id !== mySelectedId) {
+                                calc.controller.dispatch({
+                                    type: "replace-item-at-index",
+                                    state: JSON.parse(JSON.stringify(exp)),
+                                    index: curIdx,
+                                    focus: false,
+                                });
+                            } else if (
+                                exp.type === "expression" &&
+                                typeof exp.latex === "string"
+                            ) {
+                                calc.setExpressions([exp]);
+                            }
                         }
                     }
                 }
-            }
 
-            // 3. Reorder or update folderId for items that moved
-            for (let targetIdx = 0; targetIdx < expectedList.length; targetIdx++) {
-                const exp = expectedList[targetIdx];
-                const curList = calc.getState().expressions?.list || [];
-                const curIdx = curList.findIndex((it) => it.id === exp.id);
-                if (curIdx === -1) return false;
-                const curItem = curList[curIdx];
-                const folderChanged =
-                    (curItem.folderId || "") !== (exp.folderId || "");
-                if (curIdx !== targetIdx || folderChanged) {
-                    if (exp.type === "folder" || exp.id === mySelectedId) {
+                // 3. Reorder or update folderId for items that moved
+                for (
+                    let targetIdx = 0;
+                    targetIdx < expectedList.length;
+                    targetIdx++
+                ) {
+                    const exp = expectedList[targetIdx];
+                    const curList = calc.getState().expressions?.list || [];
+                    const curIdx = curList.findIndex((it) => it.id === exp.id);
+                    if (curIdx === -1) return false;
+                    const curItem = curList[curIdx];
+                    const folderChanged =
+                        (curItem.folderId || "") !== (exp.folderId || "");
+                    if (curIdx !== targetIdx || folderChanged) {
+                        if (exp.type === "folder" || exp.id === mySelectedId) {
+                            return false;
+                        }
+                        calc.controller.dispatch({
+                            type: "remove-item-by-id",
+                            id: exp.id,
+                        });
+                        const afterRemove =
+                            calc.getState().expressions?.list || [];
+                        const cloned = JSON.parse(JSON.stringify(exp));
+                        calc.controller.dispatch({
+                            type: "insert-item-at-index",
+                            state: cloned,
+                            index: Math.min(targetIdx, afterRemove.length),
+                            focus: false,
+                            folderId: cloned.folderId || undefined,
+                        });
+                        bumpNextItemIdIfNeeded(cloned.id);
+                    }
+                }
+
+                // 4. Verify final list structure matches expectedList
+                const finalList = calc.getState().expressions?.list || [];
+                if (finalList.length !== expectedList.length) return false;
+                for (let i = 0; i < expectedList.length; i++) {
+                    const actual = finalList[i];
+                    const exp = expectedList[i];
+                    if (
+                        actual.id !== exp.id ||
+                        actual.type !== exp.type ||
+                        (actual.folderId || "") !== (exp.folderId || "")
+                    ) {
                         return false;
                     }
-                    calc.controller.dispatch({
-                        type: "remove-item-by-id",
-                        id: exp.id,
-                    });
-                    const afterRemove = calc.getState().expressions?.list || [];
-                    const cloned = JSON.parse(JSON.stringify(exp));
-                    calc.controller.dispatch({
-                        type: "insert-item-at-index",
-                        state: cloned,
-                        index: Math.min(targetIdx, afterRemove.length),
-                        focus: false,
-                        folderId: cloned.folderId || undefined,
-                    });
-                    bumpNextItemIdIfNeeded(cloned.id);
                 }
-            }
-
-            // 4. Verify final list structure matches expectedList
-            const finalList = calc.getState().expressions?.list || [];
-            if (finalList.length !== expectedList.length) return false;
-            for (let i = 0; i < expectedList.length; i++) {
-                const actual = finalList[i];
-                const exp = expectedList[i];
-                if (
-                    actual.id !== exp.id ||
-                    actual.type !== exp.type ||
-                    (actual.folderId || "") !== (exp.folderId || "")
-                ) {
-                    return false;
-                }
-            }
-            finishRemoteApply();
-            return true;
+                return true;
+            });
         } catch {
             return false;
         }
     };
 
     const applyDiffBatchWithSetState = (batch) => {
-        const state = calc.getState();
-        const list = state.expressions?.list || [];
-        const nextList = computeNextList(list, batch);
-        if (!state.expressions) state.expressions = {};
-        state.expressions.list = nextList;
-        setStatePreservingFocus(state);
-        ensureDistinctNextItemId();
-        finishRemoteApply();
+        withRemoteApply(() => {
+            const state = calc.getState();
+            const list = state.expressions?.list || [];
+            const nextList = computeNextList(list, batch);
+            if (!state.expressions) state.expressions = {};
+            state.expressions.list = nextList;
+            setStatePreservingFocus(state);
+            ensureDistinctNextItemId();
+        });
     };
 
     const scheduleFlushQueuedDiffs = (delayMs = TYPING_DEFER_MS) => {
@@ -1718,7 +1730,6 @@
             return;
         }
         const batch = queuedDiffs.splice(0, queuedDiffs.length);
-        markRemoteApply();
         applyDiffBatchWithSetState(batch);
         setTimeout(renderCursors, 50);
     };
@@ -1743,39 +1754,65 @@
         }
         const batch = queuedDiffs.splice(0, queuedDiffs.length);
         batch.push(msg);
-        markRemoteApply();
         applyDiffBatchWithSetState(batch);
         setTimeout(renderCursors, 50);
     };
 
-    const notifyPeerAllowed = (newPeerId) => {
-        if (!isHost) return;
-        for (const [id, c] of connections.entries()) {
-            if (id !== newPeerId && c.open) {
-                try {
-                    c.send({ type: "peer-allowed", peerId: newPeerId });
-                } catch {}
-            }
+    const buildMembersSnapshot = () => {
+        const list = [
+            {
+                peerId: peer.id,
+                name: myName,
+                color: myColor,
+                exprId: calc.selectedExpressionId || null,
+                isHost: true,
+            },
+        ];
+        for (const [id] of connections.entries()) {
+            const info = remoteCursors.get(id);
+            list.push({
+                peerId: id,
+                name: info ? info.name : `接続中... (${id.slice(0, 5)})`,
+                color: info ? info.color : "#8c959f",
+                exprId: info ? info.exprId : null,
+                isHost: false,
+            });
         }
+        return list;
+    };
+
+    const broadcastMembers = () => {
+        if (!isHost) return;
+        broadcast({ type: "members", members: buildMembersSnapshot() });
+    };
+
+    const applyMembersSnapshot = (members) => {
+        if (!Array.isArray(members)) return;
+        remoteCursors.clear();
+        for (const m of members) {
+            if (!m || typeof m.peerId !== "string" || m.peerId === peer.id) {
+                continue;
+            }
+            remoteCursors.set(m.peerId, {
+                name: sanitizeName(m.name),
+                color: m.color || "#57606a",
+                exprId: m.exprId || null,
+                isHost: Boolean(m.isHost),
+            });
+        }
+        renderCursors();
+        renderMemberList();
     };
 
     const sendInitToPeer = (conn) => {
         if (!conn.open) return;
-        notifyPeerAllowed(conn.peer);
-        conn.send({
-            type: "cursor",
-            name: myName,
-            color: myColor,
-            exprId: calc.selectedExpressionId || null,
-        });
-        const peers = Array.from(connections.keys()).filter(
-            (id) => id !== conn.peer,
-        );
+        const members = buildMembersSnapshot();
         conn.send({
             type: "init",
             state: sanitizeStateForSend(calc.getState()),
-            peers,
+            members,
         });
+        broadcastExcept(conn.peer, { type: "members", members });
     };
 
     const approvePeer = (peerId) => {
@@ -1789,6 +1826,7 @@
                 name: entry.name,
                 color: entry.color || "#57606a",
                 exprId: entry.exprId || null,
+                isHost: false,
             });
         }
         sendInitToPeer(conn);
@@ -1810,7 +1848,7 @@
             try {
                 conn.close();
             } catch {}
-        }, 50);
+        }, 150);
         renderMemberList();
     };
 
@@ -1831,16 +1869,16 @@
             } catch {}
         }
         cleanupPeer(peerId);
-        broadcast({ type: "peer-kicked", peerId });
         setTimeout(() => {
             try {
                 conn.close();
             } catch {}
-        }, 50);
+        }, 150);
     };
 
     const cleanupPeer = (peerId) => {
         let changed = false;
+        let removedApproved = false;
         lastSeen.delete(peerId);
         const timer = connectTimers.get(peerId);
         if (timer) {
@@ -1852,64 +1890,52 @@
             remoteCursors.delete(peerId);
             renderCursors();
             changed = true;
+            removedApproved = true;
         }
         if (peerId === hostPeerId) {
             hostPeerId = null;
             if (!isHost) {
-                allowedPeers.clear();
-                for (const [otherId, otherConn] of Array.from(
-                    connections.entries(),
-                )) {
-                    cleanupPeer(otherId);
-                    try {
-                        otherConn.close();
-                    } catch {}
-                }
+                remoteCursors.clear();
+                renderCursors();
                 setHostLostVisible(true);
             }
         }
         if (isPendingApproval && connections.size === 0) {
             isPendingApproval = false;
+            isDisconnectedNotice = true;
+            updateHeaderBadge();
             const statusEl = document.getElementById("collab-status");
             if (statusEl && statusEl.textContent.includes("待っています")) {
                 setStatus("ホストとの接続が切れました", true);
             }
         }
-        if (changed) renderMemberList();
+        if (changed) {
+            renderMemberList();
+            if (isHost && removedApproved) {
+                broadcastMembers();
+            }
+        }
     };
 
-    const promoteUnverifiedConn = (peerId) => {
-        const entry = unverifiedConns.get(peerId);
-        if (!entry) return;
-        unverifiedConns.delete(peerId);
-        clearTimeout(entry.timer);
-        setupConnection(entry.conn, false, false, entry.buffered);
-    };
-
-    function setupConnection(
-        conn,
-        isInitiator,
-        silent = false,
-        bufferedMsgs = [],
-    ) {
-        if (conn.peer === peer.id || pendingPeers.has(conn.peer)) {
+    function setupConnection(conn, isInitiator) {
+        if (
+            conn.peer === peer.id ||
+            connections.has(conn.peer) ||
+            pendingPeers.has(conn.peer)
+        ) {
+            if (!isInitiator) {
+                try {
+                    conn.close();
+                } catch {}
+            }
             return;
         }
-        if (connections.has(conn.peer)) {
-            const existing = connections.get(conn.peer);
-            if (!isInitiator && existing && !existing.open && peer.id > conn.peer) {
-                cleanupPeer(conn.peer);
-                try {
-                    existing.close();
-                } catch {}
-            } else {
-                if (!isInitiator) {
-                    try {
-                        conn.close();
-                    } catch {}
-                }
-                return;
-            }
+
+        if (!isHost && !isInitiator) {
+            try {
+                conn.close();
+            } catch {}
+            return;
         }
 
         if (isHost && !isInitiator) {
@@ -1922,7 +1948,7 @@
                         try {
                             conn.close();
                         } catch {}
-                    }, 50);
+                    }, 150);
                 });
                 return;
             }
@@ -1935,43 +1961,7 @@
                         try {
                             conn.close();
                         } catch {}
-                    }, 50);
-                });
-                return;
-            }
-        } else if (!isHost && !isInitiator) {
-            if (!allowedPeers.has(conn.peer)) {
-                if (
-                    kickedPeers.has(conn.peer) ||
-                    unverifiedConns.has(conn.peer)
-                ) {
-                    try {
-                        conn.close();
-                    } catch {}
-                    return;
-                }
-                const buffered = [];
-                conn.on("data", (m) => {
-                    if (unverifiedConns.has(conn.peer) && buffered.length < 16) {
-                        buffered.push(m);
-                    }
-                });
-                const timer = setTimeout(() => {
-                    const entry = unverifiedConns.get(conn.peer);
-                    if (entry && entry.conn === conn) {
-                        unverifiedConns.delete(conn.peer);
-                        try {
-                            conn.close();
-                        } catch {}
-                    }
-                }, 500);
-                unverifiedConns.set(conn.peer, { conn, timer, buffered });
-                conn.on("close", () => {
-                    const entry = unverifiedConns.get(conn.peer);
-                    if (entry && entry.conn === conn) {
-                        clearTimeout(entry.timer);
-                        unverifiedConns.delete(conn.peer);
-                    }
+                    }, 150);
                 });
                 return;
             }
@@ -1998,12 +1988,10 @@
                     try {
                         conn.close();
                     } catch {}
-                    if (!silent) {
-                        setStatus(
-                            "接続がタイムアウトしました（IDや通信環境を確認してください）",
-                            true,
-                        );
-                    }
+                    setStatus(
+                        "接続がタイムアウトしました（IDや通信環境を確認してください）",
+                        true,
+                    );
                 }
             }, 15000);
             connectTimers.set(conn.peer, timeoutId);
@@ -2031,6 +2019,7 @@
             }
             conn.send({
                 type: "cursor",
+                peerId: peer.id,
                 name: myName,
                 color: myColor,
                 exprId: calc.selectedExpressionId || null,
@@ -2074,6 +2063,8 @@
             }
             if (msg.type === "rejected") {
                 isPendingApproval = false;
+                isDisconnectedNotice = true;
+                updateHeaderBadge();
                 setStatus("ホストに入室を拒否されました", true);
                 try {
                     conn.close();
@@ -2084,9 +2075,10 @@
                 if (isHost || (hostPeerId && conn.peer !== hostPeerId)) return;
                 isPendingApproval = false;
                 hostPeerId = null;
-                allowedPeers.clear();
+                remoteCursors.clear();
+                renderCursors();
                 setHostLostVisible(false);
-                isKickedNotice = true;
+                isDisconnectedNotice = true;
                 updateHeaderBadge();
                 setActiveTab("join");
                 setStatus("ホストによって退出（キック）されました", true);
@@ -2100,41 +2092,46 @@
                 }
                 return;
             }
-            if (msg.type === "peer-allowed" && typeof msg.peerId === "string") {
-                if (isHost || (hostPeerId && conn.peer !== hostPeerId)) return;
-                kickedPeers.delete(msg.peerId);
-                allowedPeers.add(msg.peerId);
-                promoteUnverifiedConn(msg.peerId);
-                if (
-                    msg.peerId !== peer.id &&
-                    !connections.has(msg.peerId) &&
-                    peer.id < msg.peerId
-                ) {
-                    window.connectToPeer(msg.peerId, { silent: true });
-                }
-                return;
-            }
-            if (msg.type === "peer-kicked" && typeof msg.peerId === "string") {
+            if (msg.type === "members") {
                 if (isHost || !hostPeerId || conn.peer !== hostPeerId) return;
-                kickedPeers.add(msg.peerId);
-                allowedPeers.delete(msg.peerId);
-                const targetConn = connections.get(msg.peerId);
-                cleanupPeer(msg.peerId);
-                if (targetConn) {
-                    try {
-                        targetConn.close();
-                    } catch {}
-                }
+                applyMembersSnapshot(msg.members);
                 return;
             }
             if (msg.type === "cursor") {
-                remoteCursors.set(conn.peer, {
-                    name: sanitizeName(msg.name),
-                    color: msg.color || "#57606a",
-                    exprId: msg.exprId || null,
-                });
-                renderCursors();
-                renderMemberList();
+                if (isHost) {
+                    const info = {
+                        name: sanitizeName(msg.name),
+                        color: msg.color || "#57606a",
+                        exprId: msg.exprId || null,
+                        isHost: false,
+                    };
+                    remoteCursors.set(conn.peer, info);
+                    broadcastExcept(conn.peer, {
+                        type: "cursor",
+                        peerId: conn.peer,
+                        name: info.name,
+                        color: info.color,
+                        exprId: info.exprId,
+                    });
+                    renderCursors();
+                    renderMemberList();
+                } else {
+                    if (hostPeerId && conn.peer !== hostPeerId) return;
+                    const targetId =
+                        typeof msg.peerId === "string" ? msg.peerId : conn.peer;
+                    if (targetId === peer.id) return;
+                    const prev = remoteCursors.get(targetId);
+                    remoteCursors.set(targetId, {
+                        name: sanitizeName(msg.name),
+                        color: msg.color || "#57606a",
+                        exprId: msg.exprId || null,
+                        isHost: prev
+                            ? prev.isHost
+                            : targetId === hostPeerId,
+                    });
+                    renderCursors();
+                    renderMemberList();
+                }
                 return;
             }
 
@@ -2144,41 +2141,33 @@
                 clearTimeout(flushTimer);
                 isPendingApproval = false;
                 hostPeerId = conn.peer;
-                allowedPeers.add(conn.peer);
                 setHostLostVisible(false);
                 setStatus("");
-                markRemoteApply();
-                calc.setState(sanitizeStateForSend(msg.state), {
-                    allowUndo: false,
+                withRemoteApply(() => {
+                    calc.setState(sanitizeStateForSend(msg.state), {
+                        allowUndo: false,
+                    });
+                    ensureDistinctNextItemId();
                 });
-                ensureDistinctNextItemId();
-                finishRemoteApply();
-                renderMemberList();
-                (msg.peers || []).forEach((otherId) => {
-                    if (typeof otherId !== "string") return;
-                    allowedPeers.add(otherId);
-                    promoteUnverifiedConn(otherId);
-                    if (
-                        !connections.has(otherId) &&
-                        otherId !== peer.id &&
-                        peer.id < otherId
-                    ) {
-                        window.connectToPeer(otherId, { silent: true });
-                    }
-                });
+                if (Array.isArray(msg.members)) {
+                    applyMembersSnapshot(msg.members);
+                } else {
+                    renderMemberList();
+                }
                 setTimeout(renderCursors, 50);
             } else if (msg.type === "restore" && msg.state) {
                 if (isHost || !hostPeerId || conn.peer !== hostPeerId) return;
                 queuedDiffs.length = 0;
                 clearTimeout(flushTimer);
-                markRemoteApply();
-                setStatePreservingFocus(sanitizeStateForSend(msg.state));
-                ensureDistinctNextItemId();
-                finishRemoteApply();
+                withRemoteApply(() => {
+                    setStatePreservingFocus(sanitizeStateForSend(msg.state));
+                    ensureDistinctNextItemId();
+                });
                 renderMemberList();
                 setTimeout(renderCursors, 50);
             } else if (msg.type === "diff") {
                 if (isPendingApproval) return;
+                if (!isHost && (!hostPeerId || conn.peer !== hostPeerId)) return;
                 const sanitizedInserts =
                     msg.inserts && typeof msg.inserts === "object"
                         ? Object.fromEntries(
@@ -2207,12 +2196,15 @@
                         : null,
                 };
                 handleIncomingDiff(sanitizedMsg);
+                if (isHost) {
+                    broadcastExcept(conn.peer, {
+                        type: "diff",
+                        ...sanitizedMsg,
+                    });
+                }
             }
         };
         conn.on("data", handleData);
-        if (bufferedMsgs.length > 0) {
-            for (const m of bufferedMsgs) handleData(m);
-        }
 
         const cleanup = () => {
             if (connections.get(conn.peer) === conn || pendingPeers.get(conn.peer)?.conn === conn) {
@@ -2221,9 +2213,26 @@
         };
         conn.on("close", cleanup);
         conn.on("error", cleanup);
+        if (
+            conn.peerConnection &&
+            typeof conn.peerConnection.addEventListener === "function"
+        ) {
+            conn.peerConnection.addEventListener(
+                "iceconnectionstatechange",
+                () => {
+                    const st = conn.peerConnection?.iceConnectionState;
+                    if (st === "failed" || st === "closed") {
+                        cleanup();
+                        try {
+                            conn.close();
+                        } catch {}
+                    }
+                },
+            );
+        }
     }
 
-    setInterval(() => {
+    const runHeartbeatCheck = () => {
         const now = Date.now();
         const targets = [
             ...Array.from(connections.entries()),
@@ -2233,6 +2242,14 @@
             ]),
         ];
         for (const [peerId, conn] of targets) {
+            const iceState = conn.peerConnection?.iceConnectionState;
+            if (iceState === "failed" || iceState === "closed") {
+                cleanupPeer(peerId);
+                try {
+                    conn.close();
+                } catch {}
+                continue;
+            }
             const seen = lastSeen.get(peerId);
             if (seen && now - seen > HEARTBEAT_TIMEOUT_MS) {
                 cleanupPeer(peerId);
@@ -2247,7 +2264,22 @@
                 } catch {}
             }
         }
-    }, HEARTBEAT_INTERVAL_MS);
+    };
+    setInterval(runHeartbeatCheck, HEARTBEAT_INTERVAL_MS);
+
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+            runHeartbeatCheck();
+        }
+    });
+
+    window.addEventListener("offline", () => {
+        if (connections.size > 0 || pendingPeers.size > 0 || hostPeerId) {
+            isDisconnectedNotice = true;
+            updateHeaderBadge();
+            setStatus("ネットワークがオフラインになりました", true);
+        }
+    });
 
     let hasSentLeave = false;
     const sendLeave = () => {
@@ -2274,6 +2306,20 @@
         const idInput = document.getElementById("collab-my-id");
         if (idInput) idInput.value = id;
     });
+    peer.on("disconnected", () => {
+        if (!peer.destroyed) {
+            try {
+                peer.reconnect();
+            } catch {}
+        }
+    });
+    peer.on("close", () => {
+        if (connections.size > 0 || pendingPeers.size > 0 || hostPeerId) {
+            isDisconnectedNotice = true;
+            updateHeaderBadge();
+            setStatus("通信サーバーとの接続が切れました", true);
+        }
+    });
     peer.on("error", (err) => {
         for (const [peerId, conn] of Array.from(connections.entries())) {
             if (!conn.open) {
@@ -2288,7 +2334,7 @@
     });
     peer.on("connection", (conn) => setupConnection(conn, false));
 
-    window.connectToPeer = (targetId, { silent = false } = {}) => {
+    window.connectToPeer = (targetId) => {
         if (
             !targetId ||
             targetId === peer.id ||
@@ -2300,12 +2346,10 @@
         if (isHost && connections.size === 0 && pendingPeers.size === 0) {
             becomeGuest();
         }
-        if (!silent) {
-            isKickedNotice = false;
-            setHostLostVisible(false);
-            setStatus("接続中...");
-        }
-        setupConnection(peer.connect(targetId), true, silent);
+        isDisconnectedNotice = false;
+        setHostLostVisible(false);
+        setStatus("接続中...");
+        setupConnection(peer.connect(targetId), true);
     };
 
     let diffTimer = null;
@@ -2370,6 +2414,7 @@
             lastSelectedId = currentSelected;
             broadcast({
                 type: "cursor",
+                peerId: peer.id,
                 name: myName,
                 color: myColor,
                 exprId: currentSelected,
